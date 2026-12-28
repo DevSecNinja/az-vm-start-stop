@@ -41,6 +41,7 @@ var host = new HostBuilder()
         services.AddSingleton<TokenCredential>(_ => new DefaultAzureCredential());
         services.AddSingleton(sp => new ArmClient(sp.GetRequiredService<TokenCredential>()));
 
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton<ICronScheduleEvaluator, CronScheduleEvaluator>();
         services.AddSingleton<IVmInventory, ArmVmInventory>();
         services.AddSingleton<IVmScheduleService, VmScheduleService>();

@@ -62,9 +62,8 @@ public sealed record IdleStopEvaluation(
 public static class IdleStopEvaluator
 {
     /// <summary>
-    /// Tolerance for clock skew between the VM and the function, and for tags
-    /// written after the pass started. A timestamp further than this in the
-    /// future is treated as invalid.
+    /// Tolerance for clock skew between the VM and the function. A timestamp
+    /// further than this in the future is treated as invalid.
     /// </summary>
     public static readonly TimeSpan ClockSkewTolerance = TimeSpan.FromMinutes(2);
 

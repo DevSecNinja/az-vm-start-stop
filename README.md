@@ -33,15 +33,15 @@ just a single timer-triggered function using a managed identity.
 
 ## Tag schema
 
-| Tag                 | Required | Description                                                                                                                | Example                                        |
-| ------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `AutoStart`         | No\*     | 5-field cron (`minute hour day-of-month month day-of-week`), evaluated in the VM's time zone. Presence enables auto-start. | `0 7 * * 1-5`                                  |
-| `AutoStop`          | No\*     | 5-field cron. Presence enables auto-stop (deallocate).                                                                     | `0 19 * * 1-5`                                 |
-| `AutoStartTimeZone` | No       | IANA or Windows time zone id for `AutoStart`. Defaults to **`Europe/Amsterdam`** (configurable).                           | `Europe/Amsterdam` / `W. Europe Standard Time` |
-| `AutoStopTimeZone`  | No       | Time zone id for `AutoStop`. Defaults to **`Europe/Amsterdam`**.                                                           | `UTC`                                          |
-| `AutoStopIdleMinutes` | No\* | Positive integer. Opt-in for idle-based auto-stop: deallocate once the VM has reported itself idle for this many minutes. Set by the owner. | `60` |
-| `IdleSince` | No | ISO 8601 UTC timestamp of when the VM became idle. Written by the [idle reporter](#idle-based-auto-stop) on the VM; absent or empty while busy. | `2026-12-28T09:00:00Z` |
-| `IdleHeartbeat` | No | ISO 8601 UTC timestamp, refreshed by the idle reporter every ~5 minutes whether busy or idle. | `2026-12-28T09:55:00Z` |
+| Tag                   | Required | Description                                                                                                                                     | Example                                        |
+| --------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `AutoStart`           | No\*     | 5-field cron (`minute hour day-of-month month day-of-week`), evaluated in the VM's time zone. Presence enables auto-start.                      | `0 7 * * 1-5`                                  |
+| `AutoStop`            | No\*     | 5-field cron. Presence enables auto-stop (deallocate).                                                                                          | `0 19 * * 1-5`                                 |
+| `AutoStartTimeZone`   | No       | IANA or Windows time zone id for `AutoStart`. Defaults to **`Europe/Amsterdam`** (configurable).                                                | `Europe/Amsterdam` / `W. Europe Standard Time` |
+| `AutoStopTimeZone`    | No       | Time zone id for `AutoStop`. Defaults to **`Europe/Amsterdam`**.                                                                                | `UTC`                                          |
+| `AutoStopIdleMinutes` | No\*     | Positive integer. Opt-in for idle-based auto-stop: deallocate once the VM has reported itself idle for this many minutes. Set by the owner.     | `60`                                           |
+| `IdleSince`           | No       | ISO 8601 UTC timestamp of when the VM became idle. Written by the [idle reporter](#idle-based-auto-stop) on the VM; absent or empty while busy. | `2026-12-28T09:00:00Z`                         |
+| `IdleHeartbeat`       | No       | ISO 8601 UTC timestamp, refreshed by the idle reporter every ~5 minutes whether busy or idle.                                                   | `2026-12-28T09:55:00Z`                         |
 
 \* At least one of `AutoStart` / `AutoStop` / `AutoStopIdleMinutes` must be present for a VM to participate.
 
@@ -97,15 +97,15 @@ Set via app settings (Bicep parameters below wire these up automatically). Azure
 app-setting names use `__` (double underscore), which .NET maps to the `:` config
 hierarchy at runtime:
 
-| Setting                                      | Default            | Description                                                                                         |
-| -------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------- |
-| `ScheduleExpression`                         | `0 */5 * * * *`    | Timer cadence (6-field NCRONTAB).                                                                   |
-| `AutoSchedule__DefaultTimeZone`              | `Europe/Amsterdam` | TZ used when a VM has no per-action time zone tag.                                                  |
-| `AutoSchedule__ScheduleWindowMinutes`        | `5`                | First-run look-back window; keep aligned with the timer cadence.                                    |
-| `AutoSchedule__DryRun`                       | `false`            | When `true`, logs what would start/stop without acting.                                             |
-| `AutoSchedule__OperationTimeoutSeconds`      | `45`               | Max seconds a pass waits for a start/deallocate to complete before logging a warning and moving on. |
-| `AutoSchedule__IdleHeartbeatMaxAgeMinutes` | `15` | Max age of a VM's `IdleHeartbeat` for an idle-based stop. A missing or older heartbeat blocks the stop. |
-| `AutoSchedule__SubscriptionIds__0`, `__1`, … | _(empty)_          | Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.            |
+| Setting                                      | Default            | Description                                                                                             |
+| -------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `ScheduleExpression`                         | `0 */5 * * * *`    | Timer cadence (6-field NCRONTAB).                                                                       |
+| `AutoSchedule__DefaultTimeZone`              | `Europe/Amsterdam` | TZ used when a VM has no per-action time zone tag.                                                      |
+| `AutoSchedule__ScheduleWindowMinutes`        | `5`                | First-run look-back window; keep aligned with the timer cadence.                                        |
+| `AutoSchedule__DryRun`                       | `false`            | When `true`, logs what would start/stop without acting.                                                 |
+| `AutoSchedule__OperationTimeoutSeconds`      | `45`               | Max seconds a pass waits for a start/deallocate to complete before logging a warning and moving on.     |
+| `AutoSchedule__IdleHeartbeatMaxAgeMinutes`   | `15`               | Max age of a VM's `IdleHeartbeat` for an idle-based stop. A missing or older heartbeat blocks the stop. |
+| `AutoSchedule__SubscriptionIds__0`, `__1`, … | _(empty)_          | Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.                |
 
 ## Project layout
 

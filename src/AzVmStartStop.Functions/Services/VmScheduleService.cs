@@ -12,6 +12,7 @@ public sealed class VmScheduleService : IVmScheduleService
     private readonly AutoScheduleOptions _options;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _heartbeatMaxAge;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<VmScheduleService> _logger;
 
     private enum IdleStopOutcome
@@ -26,6 +27,7 @@ public sealed class VmScheduleService : IVmScheduleService
         IVmInventory inventory,
         ICronScheduleEvaluator evaluator,
         IOptions<AutoScheduleOptions> options,
+        TimeProvider timeProvider,
         ILogger<VmScheduleService> logger)
     {
         _inventory = inventory;
@@ -33,6 +35,7 @@ public sealed class VmScheduleService : IVmScheduleService
         _options = options.Value;
         _operationTimeout = TimeSpan.FromSeconds(_options.OperationTimeoutSeconds);
         _heartbeatMaxAge = TimeSpan.FromMinutes(_options.IdleHeartbeatMaxAgeMinutes);
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -116,7 +119,7 @@ public sealed class VmScheduleService : IVmScheduleService
 
                         // Idle-based stop only runs when no cron action is due, so a VM
                         // that an AutoStart cron starts in this pass is never idle-stopped.
-                        switch (await EvaluateIdleStopAsync(vm, tags, windowEndUtc, cancellationToken))
+                        switch (await EvaluateIdleStopAsync(vm, tags, cancellationToken))
                         {
                             case IdleStopOutcome.Stopped:
                                 stopped++;
@@ -282,10 +285,9 @@ public sealed class VmScheduleService : IVmScheduleService
     private async Task<IdleStopOutcome> EvaluateIdleStopAsync(
         IVmScheduleTarget vm,
         IReadOnlyDictionary<string, string> tags,
-        DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
-        var evaluation = IdleStopEvaluator.Evaluate(tags, nowUtc, _heartbeatMaxAge);
+        var evaluation = IdleStopEvaluator.Evaluate(tags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
         if (evaluation.Decision == IdleStopDecision.NotOptedIn)
         {
             return IdleStopOutcome.None;
@@ -306,6 +308,10 @@ public sealed class VmScheduleService : IVmScheduleService
         try
         {
             var powerState = await vm.GetPowerStateAsync(cancellationToken);
+
+            // Judge the tag timestamps against the current time, not the pass start:
+            // earlier VMs' operations can delay this one by minutes.
+            evaluation = IdleStopEvaluator.Evaluate(tags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
 
             // A stopped VM's reporter can't refresh its heartbeat or clear IdleSince,
             // so stale tags are expected there and are not worth a warning.

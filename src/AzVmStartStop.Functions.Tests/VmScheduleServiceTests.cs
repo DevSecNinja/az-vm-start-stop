@@ -15,14 +15,21 @@ public sealed class VmScheduleServiceTests
     private const string Due = "due";
     private const string NotDue = "notdue";
 
-    private static VmScheduleService CreateService(FakeInventory inventory, bool dryRun = false, int timeoutSeconds = 45)
+    private static VmScheduleService CreateService(
+        FakeInventory inventory, bool dryRun = false, int timeoutSeconds = 45, DateTimeOffset? now = null)
     {
         var options = Microsoft.Extensions.Options.Options.Create(new AutoScheduleOptions { DryRun = dryRun, OperationTimeoutSeconds = timeoutSeconds });
         return new VmScheduleService(
             inventory,
             new FakeCronEvaluator(),
             options,
+            new FixedTimeProvider(now ?? WindowEnd),
             NullLogger<VmScheduleService>.Instance);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     [Fact]
@@ -157,8 +164,9 @@ public sealed class VmScheduleServiceTests
         Assert.Equal(0, summary.Failed);
     }
 
-    // Idle tag values: "-61m" means 61 minutes before WindowEnd (the pass's "now");
-    // anything else is used verbatim. Heartbeat max age is the default 15 minutes.
+    // Idle tag values: "-61m" means 61 minutes before WindowEnd, which is also the
+    // service's clock unless a test overrides it; anything else is used verbatim.
+    // Heartbeat max age is the default 15 minutes.
     private static Dictionary<string, string> IdleTags(string? threshold, string? idleSince, string? heartbeat)
     {
         var tags = new Dictionary<string, string>();
@@ -278,6 +286,24 @@ public sealed class VmScheduleServiceTests
 
         Assert.Equal(1, summary.Stopped);
         Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    // The pass started at WindowEnd, but this VM is evaluated 6 minutes later
+    // (e.g. earlier VMs' operations took that long).
+    [Theory]
+    [InlineData("-14m", false)] // fresh at pass start, stale (20 min) by evaluation time
+    [InlineData("+5m", true)] // refreshed during the pass: fresh, not "in the future"
+    public async Task RunAsync_IdleStop_JudgesTimestampsAtEvaluationTime(string heartbeat, bool expectStop)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", heartbeat));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory, now: WindowEnd.AddMinutes(6))
+            .RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(expectStop ? 1 : 0, summary.Stopped);
+        Assert.Equal(expectStop ? 0 : 1, summary.Skipped);
+        Assert.Equal(expectStop ? 1 : 0, vm.DeallocateCount);
     }
 
     [Fact]

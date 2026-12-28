@@ -28,7 +28,8 @@ tags, evaluated in a per-VM (or default) time zone.
    are due in the window, checks the current power state, and (unless
    `DryRun`) starts or deallocates the VM.
 4. When neither cron is due and the VM is opted in with `AutoStopIdleMinutes`,
-   `IdleStopEvaluator` checks its idle tags against the window end ("now"). If
+   `IdleStopEvaluator` checks its idle tags against the current time (taken
+   after the power-state lookup, so a slow pass can't skew it). If
    the VM is running, its heartbeat is fresh and it has been idle long enough,
    it is deallocated (unless `DryRun`).
 5. Start/deallocate operations wait for completion, bounded by
