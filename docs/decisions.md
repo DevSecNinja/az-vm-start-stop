@@ -188,6 +188,7 @@ removes the stale report at its source, whatever the boot timing.
   ingestion delays of minutes.
 
 **Limit.** Resource Health can lag a state change by a few minutes, so a stop
-and start completed within one pass might not register. The reporter should
-still clear `IdleSince` on shutdown as well as on boot, and on boot clear it
-before refreshing `IdleHeartbeat`.
+and start completed within one pass might not register, and neither guard would
+see it. A deallocate or stop shuts the guest down gracefully, so the reporter
+clearing `IdleSince` on shutdown closes that gap for normal stops. It should
+also clear it on boot, before refreshing `IdleHeartbeat`.

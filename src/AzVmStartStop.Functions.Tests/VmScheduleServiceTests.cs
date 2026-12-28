@@ -370,6 +370,17 @@ public sealed class VmScheduleServiceTests
     }
 
     [Fact]
+    public async Task RunAsync_IdleStop_ReadsTagsLastBeforeDeciding()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(new[] { "health", "tags" }, vm.Reads);
+    }
+
+    [Fact]
     public async Task RunAsync_IdleStop_ClearsIdleSinceAfterDeallocating()
     {
         var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
@@ -577,8 +588,14 @@ public sealed class VmScheduleServiceTests
         /// <summary>Tags returned by a re-read; defaults to the listing snapshot.</summary>
         public IReadOnlyDictionary<string, string>? CurrentTags { get; set; }
 
-        public Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(CurrentTags ?? Tags);
+        /// <summary>Order of the reads the idle evaluation made.</summary>
+        public List<string> Reads { get; } = new();
+
+        public Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken)
+        {
+            Reads.Add("tags");
+            return Task.FromResult(CurrentTags ?? Tags);
+        }
 
         public int StartCount { get; private set; }
 
@@ -601,10 +618,13 @@ public sealed class VmScheduleServiceTests
             return Task.FromResult(_powerState);
         }
 
-        public Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken) =>
-            ThrowOnHealth
+        public Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken)
+        {
+            Reads.Add("health");
+            return ThrowOnHealth
                 ? throw new InvalidOperationException("Simulated Resource Health failure.")
                 : Task.FromResult(Availability);
+        }
 
         public Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken)
         {

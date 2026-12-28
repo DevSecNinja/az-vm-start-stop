@@ -322,12 +322,13 @@ public sealed class VmScheduleService : IVmScheduleService
                 return IdleStopOutcome.None;
             }
 
-            // Re-read the tags and the clock right before deciding: the listing snapshot
-            // and the pass start can be minutes old by now (earlier VMs' operations), and
-            // the reporter may have cleared IdleSince in the meantime.
+            // Read Resource Health first, then re-read the tags and the clock right before
+            // deciding: the listing snapshot and the pass start can be minutes old by now
+            // (earlier VMs' operations), and the reporter may have cleared IdleSince in the
+            // meantime, so keep the tag read as close to the decision as possible.
+            var availability = await TryGetAvailabilityAsync(vm, cancellationToken);
             var currentTags = await vm.GetCurrentTagsAsync(cancellationToken)
                 ?? new Dictionary<string, string>();
-            var availability = await TryGetAvailabilityAsync(vm, cancellationToken);
             var evaluation = IdleStopEvaluator.Evaluate(
                 currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge, availability, _postStartGrace);
 
