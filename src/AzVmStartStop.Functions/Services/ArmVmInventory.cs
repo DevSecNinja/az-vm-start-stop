@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Azure.ResourceManager;
 using Azure.ResourceManager.Compute;
+using Azure.ResourceManager.Compute.Models;
 using Azure.ResourceManager.Resources;
 using AzVmStartStop.Functions.Options;
 using Microsoft.Extensions.Logging;
@@ -100,10 +101,36 @@ public sealed class ArmVmInventory : IVmInventory
             return current.Value.Data.Tags is { } tags ? new Dictionary<string, string>(tags) : null;
         }
 
-        public async Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
+        public async Task<string?> GetPowerStateAsync(CancellationToken cancellationToken) =>
+            (await GetInstanceStatusAsync(cancellationToken)).PowerState;
+
+        public async Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken)
         {
             var instanceView = await _vm.InstanceViewAsync(cancellationToken);
-            return VmPowerState.FromStatusCodes(instanceView.Value.Statuses.Select(s => s.Code));
+            var statuses = instanceView.Value.Statuses;
+            var lastOperation = statuses
+                .FirstOrDefault(s => string.Equals(s.Code, "ProvisioningState/succeeded", StringComparison.OrdinalIgnoreCase))
+                ?.Time;
+            return new VmInstanceStatus(VmPowerState.FromStatusCodes(statuses.Select(s => s.Code)), lastOperation);
+        }
+
+        public async Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
+        {
+            // A VM PATCH (Microsoft.Compute/virtualMachines/write, part of Virtual Machine
+            // Contributor) replaces the whole tag set, so send every other tag back unchanged.
+            var current = await _vm.GetAsync(cancellationToken: cancellationToken);
+            if (current.Value.Data.Tags is not { } tags || !tags.ContainsKey(tagName))
+            {
+                return;
+            }
+
+            var patch = new VirtualMachinePatch();
+            foreach (var tag in tags.Where(t => !string.Equals(t.Key, tagName, StringComparison.Ordinal)))
+            {
+                patch.Tags[tag.Key] = tag.Value;
+            }
+
+            await _vm.UpdateAsync(Azure.WaitUntil.Completed, patch, cancellationToken: cancellationToken);
         }
 
         public Task StartAsync(CancellationToken cancellationToken) =>

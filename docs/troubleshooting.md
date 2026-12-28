@@ -73,9 +73,21 @@ traces
 | order by timestamp desc
 ```
 
-`IdleDecision` is one of `Stop`, `NotYetDue`, `NotIdle`, `NotRunning`, or a
-fail-safe value logged as a warning: `HeartbeatMissing`, `HeartbeatStale`,
-`HeartbeatInvalid`, `IdleSinceInvalid`, `InvalidThreshold`.
+`IdleDecision` is one of `Stop`, `NotYetDue`, `NotIdle`, `NotRunning`,
+`StartedAfterHeartbeat` (the VM was started or restarted after its last
+heartbeat), or a fail-safe value logged as a warning: `HeartbeatMissing`,
+`HeartbeatStale`, `HeartbeatInvalid`, `IdleSinceInvalid`, `InvalidThreshold`,
+`LastOperationUnknown`.
+
+**IdleSince tags the function deleted** (and failed deletes):
+
+```kusto
+traces
+| where timestamp > ago(7d)
+| where message has "IdleSince tag on VM"
+| project timestamp, VmName = tostring(customDimensions.VmName), message, severityLevel
+| order by timestamp desc
+```
 
 ## Log message reference
 
@@ -96,10 +108,13 @@ fail-safe value logged as a warning: `HeartbeatMissing`, `HeartbeatStale`,
 - `Failed to list or process virtual machines in subscription '<id>'…` — often a
   permissions issue on the managed identity.
 - `Evaluated idle auto-stop for VM '<name>': AutoStopIdleMinutes='…', IdleSince='…',
-  IdleHeartbeat='…', power state '…'; idle for … min, heartbeat age … min (max …)
-  => IdleDecision=…`: the full idle decision with the raw tag values.
+  IdleHeartbeat='…', power state '…', last operation at …; idle for … min, heartbeat
+  age … min (max …) => IdleDecision=…`: the full idle decision with the raw tag values.
 - `Deallocating idle VM '<name>'.` → `VM '<name>' has stopped (deallocated) after
   being idle.`
+- `Cleared the IdleSince tag on VM '<name>' (<reason>).` or `Failed to clear the
+  IdleSince tag on VM '<name>' …; it will be retried on the next pass.`: the
+  function removed a stopped VM's stale idle report (decision 10).
 
 ## Common problems
 
@@ -109,12 +124,22 @@ the reporter on the VM is not running or cannot write tags (check its
 **Tag Contributor** assignment on the VM). `HeartbeatInvalid` or
 `IdleSinceInvalid` means a value is not an ISO 8601 UTC timestamp, or is more
 than 2 minutes in the future (check the VM's clock). `NotIdle` means the
-reporter considers the VM busy. A VM with a cron action due in the same pass is
-not idle-evaluated in that pass.
+reporter considers the VM busy. `StartedAfterHeartbeat` lasts until the
+reporter's first write after a start; if it persists, something else keeps
+updating the VM (extensions, policy) between heartbeats. A VM with a cron action
+due in the same pass is not idle-evaluated in that pass.
 
 **A VM is stopped right after it was started.**
-The reporter must clear `IdleSince` on boot. If it doesn't, the old timestamp
-plus the first fresh heartbeat looks like a long idle period.
+The function blocks this while the instance view shows a start after the last
+heartbeat, and deletes `IdleSince` while the VM is stopped. The remaining case
+is a reboot from inside the guest: the reporter must clear `IdleSince` on
+shutdown and on boot, before it refreshes `IdleHeartbeat`.
+
+**`Failed to clear the IdleSince tag` keeps repeating.**
+The function updates the VM's tags with a VM `PATCH`, which its
+`Virtual Machine Contributor` role allows. Check the exception: a conflict means
+another operation was running on the VM (it is retried next pass); an
+authorization error means the role assignment doesn't cover the VM.
 
 **A VM never starts/stops and never appears in the logs.**
 Check the `Scanning subscription '<id>'` lines. If the VM's subscription is

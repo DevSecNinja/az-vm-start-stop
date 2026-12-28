@@ -306,6 +306,112 @@ public sealed class VmScheduleServiceTests
 
         Assert.Equal(1, summary.Stopped);
         Assert.Equal(0, vm.DeallocateCount);
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    // lastOperation is minutes relative to WindowEnd; the reporter's own tag write
+    // lands just after its heartbeat, a start or restart later than that.
+    [Theory]
+    [InlineData("-10m", -5.0, false)] // started 5 min after the last heartbeat
+    [InlineData("-3m", -1.0, false)] // 2 min after: beyond the 90 s write tolerance
+    [InlineData("-2m", -1.0, true)] // 60 s after: the heartbeat's own tag write
+    [InlineData("-2m", -30.0, true)] // last operation long before the heartbeat
+    public async Task RunAsync_IdleStop_SkipsWhenVmStartedAfterHeartbeat(string heartbeat, double lastOperationMinutes, bool expectStop)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", heartbeat))
+        {
+            LastOperationUtc = WindowEnd.AddMinutes(lastOperationMinutes),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(expectStop ? 1 : 0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(expectStop ? 1 : 0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_FailsSafeWhenLastOperationTimeUnknown()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            LastOperationUtc = null,
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(1, summary.Skipped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_ClearsIdleSinceAfterDeallocating()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(1, vm.DeallocateCount);
+        Assert.Equal(new[] { TagNames.IdleSince }, vm.RemovedTags);
+    }
+
+    [Theory]
+    [InlineData("deallocated", "60", "-120m", true)]
+    [InlineData("stopped", "60", "-120m", true)]
+    [InlineData("deallocated", "soon", "-120m", true)] // opted in, even if malformed
+    [InlineData("deallocated", "60", null, false)] // nothing to clear
+    [InlineData("deallocated", null, "-120m", false)] // not opted in: never touched
+    [InlineData("deallocating", "60", "-120m", false)] // transitional: retried next pass
+    [InlineData("starting", "60", "-120m", false)]
+    [InlineData(null, "60", "-120m", false)] // unknown power state
+    public async Task RunAsync_IdleStop_ClearsIdleSinceOnStoppedVm(string? powerState, string? threshold, string? idleSince, bool expectClear)
+    {
+        var vm = new FakeVm("vm", powerState: powerState, tags: IdleTags(threshold, idleSince, "-600m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(expectClear ? new[] { TagNames.IdleSince } : Array.Empty<string>(), vm.RemovedTags);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, summary.Failed);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_DryRun_DoesNotClearIdleSince()
+    {
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory, dryRun: true).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_TagClearFailure_DoesNotFailTheRun()
+    {
+        var stopped = new FakeVm("stopped", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"))
+        {
+            ThrowOnRemoveTag = true,
+        };
+        var idle = new FakeVm("idle", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            ThrowOnRemoveTag = true,
+        };
+        var other = new FakeVm("other", powerState: "deallocated", tags: new() { [TagNames.AutoStart] = Due });
+        var inventory = new FakeInventory(new FakeSubscription("sub", stopped, idle, other));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Failed);
+        Assert.Equal(1, summary.Stopped);
+        Assert.Equal(1, idle.DeallocateCount);
+        Assert.Equal(1, summary.Started);
+        Assert.Equal(1, other.StartCount);
     }
 
     // The pass started at WindowEnd, but this VM is evaluated 6 minutes later
@@ -444,10 +550,34 @@ public sealed class VmScheduleServiceTests
 
         public int PowerStateCount { get; private set; }
 
+        /// <summary>When the last control-plane operation completed; long ago by default.</summary>
+        public DateTimeOffset? LastOperationUtc { get; set; } = WindowEnd.AddDays(-1);
+
+        public bool ThrowOnRemoveTag { get; set; }
+
+        public List<string> RemovedTags { get; } = new();
+
         public Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
         {
             PowerStateCount++;
             return Task.FromResult(_powerState);
+        }
+
+        public Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken)
+        {
+            PowerStateCount++;
+            return Task.FromResult(new VmInstanceStatus(_powerState, LastOperationUtc));
+        }
+
+        public Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
+        {
+            if (ThrowOnRemoveTag)
+            {
+                throw new InvalidOperationException("Simulated tag write failure.");
+            }
+
+            RemovedTags.Add(tagName);
+            return Task.CompletedTask;
         }
 
         public async Task StartAsync(CancellationToken cancellationToken)

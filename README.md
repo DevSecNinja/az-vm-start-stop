@@ -76,6 +76,24 @@ tolerance) means **no action** and a warning log. The idle stop works alongside
 `AutoStart`/`AutoStop`, but is not evaluated in a pass where a cron action is due for
 the VM, and `AutoSchedule__DryRun` applies to it too.
 
+**After a start or restart.** The tags still hold the previous boot's `IdleSince`
+and a heartbeat that can still look fresh until the reporter's first run. Two guards
+cover that window:
+
+- The function skips the VM when its last control-plane operation (the time on the
+  instance view's `ProvisioningState/succeeded` status, which every start or restart
+  moves) completed more than 90 seconds after `IdleHeartbeat`. The reporter's own tag
+  write lands within that margin. If that time can't be read, nothing happens and a
+  warning is logged.
+- The function **deletes `IdleSince`** from an opted-in VM it sees `deallocated` or
+  `stopped`, including right after its own idle deallocate. A VM started later then
+  can't carry an old idle report. Each delete is logged; a failed delete is a warning
+  and is retried on the next pass. It never touches any other tag, or VMs without
+  `AutoStopIdleMinutes`.
+
+A reboot from inside the guest never shows up in Azure as a stop, so the reporter
+must also clear `IdleSince` on shutdown.
+
 **VM side.** The reporter lives in
 [DevSecNinja/docker](https://github.com/DevSecNinja/docker). It needs:
 
@@ -84,12 +102,13 @@ the VM, and `AutoSchedule__DryRun` applies to it too.
 - a `PATCH` to `<vmResourceId>/providers/Microsoft.Resources/tags/default?api-version=2021-04-01`
   with an IMDS token: `operation: Merge` to set `IdleHeartbeat` (and `IdleSince` when it
   becomes idle), and `operation: Delete` to clear `IdleSince` when it becomes busy;
-- to **clear `IdleSince` on boot** (its first run while busy). Otherwise a VM that is
-  started again still carries the old `IdleSince` and could be stopped as soon as its
-  first fresh heartbeat lands.
+- to **clear `IdleSince` on boot** (its first run while busy) and on shutdown, and on
+  boot to clear it _before_ it refreshes `IdleHeartbeat`. Otherwise a VM that is
+  started or rebooted still carries the old `IdleSince` next to a fresh heartbeat.
 
 Risk: a compromised VM can only edit its own tags, so at worst it can get itself
-stopped (or, via `AutoStart`, started). See [decision 9](docs/decisions.md).
+stopped (or, via `AutoStart`, started). See decisions 9 and 10 in
+[`docs/decisions.md`](docs/decisions.md).
 
 ## Configuration
 

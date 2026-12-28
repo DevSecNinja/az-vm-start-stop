@@ -26,6 +26,18 @@ public enum IdleStopDecision
     /// <summary>The VM reports it is busy (no <see cref="TagNames.IdleSince"/>).</summary>
     NotIdle,
 
+    /// <summary>
+    /// The time of the VM's last control-plane operation could not be read, so
+    /// a start after the last heartbeat can't be ruled out.
+    /// </summary>
+    LastOperationUnknown,
+
+    /// <summary>
+    /// A control-plane operation (such as a start or restart) completed after
+    /// the last heartbeat, so the idle report predates it and can't be trusted.
+    /// </summary>
+    StartedAfterHeartbeat,
+
     /// <summary>The VM is idle, but not yet for the opted-in number of minutes.</summary>
     NotYetDue,
 
@@ -49,7 +61,8 @@ public sealed record IdleStopEvaluation(
         IdleStopDecision.HeartbeatMissing or
         IdleStopDecision.HeartbeatInvalid or
         IdleStopDecision.HeartbeatStale or
-        IdleStopDecision.IdleSinceInvalid;
+        IdleStopDecision.IdleSinceInvalid or
+        IdleStopDecision.LastOperationUnknown;
 }
 
 /// <summary>
@@ -67,17 +80,31 @@ public static class IdleStopEvaluator
     /// </summary>
     public static readonly TimeSpan ClockSkewTolerance = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// How long after a heartbeat the VM's last control-plane operation may
+    /// complete and still be attributed to the reporter's own tag write. A tag
+    /// write is itself a VM update, so it moves that time to just after the
+    /// heartbeat. A deallocate followed by a start takes longer than this.
+    /// </summary>
+    public static readonly TimeSpan HeartbeatWriteTolerance = TimeSpan.FromSeconds(90);
+
     private static readonly string[] TimestampFormats =
     {
         "yyyy-MM-dd'T'HH:mm:ssK",
         "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
     };
 
-    /// <summary>Evaluates a VM's idle tags at <paramref name="nowUtc"/>.</summary>
+    /// <summary>
+    /// Evaluates a VM's idle tags at <paramref name="nowUtc"/>.
+    /// <paramref name="lastOperationUtc"/> is when the VM's last control-plane
+    /// operation (start, restart, update, tag write) completed, or <c>null</c>
+    /// when unknown.
+    /// </summary>
     public static IdleStopEvaluation Evaluate(
         IReadOnlyDictionary<string, string> tags,
         DateTimeOffset nowUtc,
-        TimeSpan heartbeatMaxAge)
+        TimeSpan heartbeatMaxAge,
+        DateTimeOffset? lastOperationUtc)
     {
         if (!tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var thresholdRaw))
         {
@@ -116,6 +143,19 @@ public static class IdleStopEvaluator
         if (!TryParseAge(idleSinceRaw, nowUtc, out var idleDuration))
         {
             return new(IdleStopDecision.IdleSinceInvalid, threshold, null, heartbeatAge);
+        }
+
+        // After a start or restart the tags still hold the previous boot's IdleSince
+        // and a heartbeat that can still look fresh, until the reporter's first run.
+        if (lastOperationUtc is not { } lastOperation)
+        {
+            return new(IdleStopDecision.LastOperationUnknown, threshold, idleDuration, heartbeatAge);
+        }
+
+        var heartbeatAt = nowUtc - heartbeatAge;
+        if (lastOperation > heartbeatAt + HeartbeatWriteTolerance)
+        {
+            return new(IdleStopDecision.StartedAfterHeartbeat, threshold, idleDuration, heartbeatAge);
         }
 
         var decision = idleDuration >= TimeSpan.FromMinutes(threshold)

@@ -50,9 +50,26 @@ public interface IVmScheduleTarget
     /// <summary>The normalized (lower-case) power state, or <c>null</c> when unknown.</summary>
     Task<string?> GetPowerStateAsync(CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Reads the instance view: the power state plus when the VM's last
+    /// control-plane operation (start, restart, update, tag write) completed.
+    /// </summary>
+    Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken);
+
+    /// <summary>Removes one tag from the virtual machine, keeping all others.</summary>
+    Task RemoveTagAsync(string tagName, CancellationToken cancellationToken);
+
     /// <summary>Starts (powers on) the virtual machine.</summary>
     Task StartAsync(CancellationToken cancellationToken);
 
     /// <summary>Deallocates (stops) the virtual machine.</summary>
     Task DeallocateAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>A VM's instance-view status.</summary>
+/// <param name="PowerState">The normalized (lower-case) power state, or <c>null</c> when unknown.</param>
+/// <param name="LastOperationUtc">
+/// When the last control-plane operation completed (the time on the
+/// <c>ProvisioningState/succeeded</c> status), or <c>null</c> when unknown.
+/// </param>
+public sealed record VmInstanceStatus(string? PowerState, DateTimeOffset? LastOperationUtc);

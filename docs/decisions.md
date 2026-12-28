@@ -107,6 +107,9 @@ must be reachable only privately. Tracking: closed issue #28.
 
 ## 9. Idle-based auto-stop via self-reported tags
 
+> Amended by decision 10: the function no longer only reads the idle tags; it
+> also deletes `IdleSince` from stopped VMs.
+
 **Decision.** A VM opted in with `AutoStopIdleMinutes` reports idleness by
 writing `IdleSince` and `IdleHeartbeat` tags **on itself**, using its
 system-assigned managed identity with the built-in **Tag Contributor** role
@@ -143,3 +146,41 @@ provided the reporter clears `IdleSince` on boot.
 - _Infer idleness from Azure Monitor metrics_ (CPU, network). Rejected: low CPU
   does not mean idle for every workload, and it needs agents/data collection
   and extra permissions; the VM can judge its own activity better.
+
+## 10. The function clears stale idle reports after a stop
+
+**Decision.** This replaces decision 9's "the function only reads tags". The
+function deletes the `IdleSince` tag (and only that tag) from a VM opted in with
+`AutoStopIdleMinutes` when it sees the VM `deallocated` or `stopped`, and right
+after its own idle deallocate. It does that with a VM `PATCH` under its existing
+`Virtual Machine Contributor` role. Every delete is logged; a failed delete is a
+warning, never fails the pass, and is retried on the next pass. `DryRun` only
+logs it. Separately, it skips the idle stop when the VM's last control-plane
+operation (the `ProvisioningState/succeeded` time in the instance view)
+completed more than 90 seconds after `IdleHeartbeat`, and fails safe with a
+warning when that time can't be read.
+
+**Why.** After a start the tags still hold the previous boot's `IdleSince` next
+to a heartbeat that can still look fresh, until the reporter's first run after
+boot. Booting, IMDS or the network can delay that run, and in that window the
+function could deallocate the VM again while its owner is logging in. The
+instance view has no "last started" time: its only timestamp moves on every
+control-plane operation, including extension changes and the reporter's own tag
+writes. A post-start grace period counted from it would therefore block idle
+stops for good. Comparing it with the heartbeat still works, because the
+reporter's write lands just after its heartbeat while a start lands well after.
+Clearing `IdleSince` while the VM is down removes the stale report at its source,
+whatever the boot timing.
+
+**Alternatives.**
+
+- _A post-start grace period from the instance-view time._ Rejected for the
+  reason above.
+- _Rely on the reporter alone._ Rejected: it can't run before the guest has
+  booted, which is exactly the window at risk.
+- _Read start events from the Activity Log._ Rejected: extra permissions, an
+  extra SDK and ingestion delays of minutes.
+
+**Limit.** A reboot from inside the guest never shows up in Azure as a stop. The
+reporter must clear `IdleSince` on shutdown as well as on boot, and on boot clear
+it before refreshing `IdleHeartbeat`.
