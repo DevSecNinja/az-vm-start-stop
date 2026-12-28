@@ -94,6 +94,12 @@ public sealed class ArmVmInventory : IVmInventory
         public IReadOnlyDictionary<string, string>? Tags =>
             _vm.Data.Tags is { } tags ? new Dictionary<string, string>(tags) : null;
 
+        public async Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken)
+        {
+            var current = await _vm.GetAsync(cancellationToken: cancellationToken);
+            return current.Value.Data.Tags is { } tags ? new Dictionary<string, string>(tags) : null;
+        }
+
         public async Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
         {
             var instanceView = await _vm.InstanceViewAsync(cancellationToken);

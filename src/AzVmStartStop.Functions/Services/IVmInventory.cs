@@ -41,6 +41,12 @@ public interface IVmScheduleTarget
     /// <summary>The resource tags, or <c>null</c> when the VM has none.</summary>
     IReadOnlyDictionary<string, string>? Tags { get; }
 
+    /// <summary>
+    /// Re-reads the VM's current tags from Azure, or <c>null</c> when it has none.
+    /// <see cref="Tags"/> is a snapshot taken when the VM was listed.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken);
+
     /// <summary>The normalized (lower-case) power state, or <c>null</c> when unknown.</summary>
     Task<string?> GetPowerStateAsync(CancellationToken cancellationToken);
 

@@ -114,7 +114,10 @@ scoped to that VM only. The existing timer function reads the tags and is still
 the only principal that deallocates. It acts only on a running VM with a fresh
 heartbeat (`AutoSchedule:IdleHeartbeatMaxAgeMinutes`, default 15) that has been
 idle for at least the opted-in minutes; anything missing, stale, unparseable or
-in the future means no action and a warning.
+more than 2 minutes in the future (clock-skew tolerance) means no action and a
+warning. Before deciding, it re-reads the VM's tags and the clock, so a slow
+pass can't act on a heartbeat that has since gone stale or an `IdleSince` the
+reporter has since cleared.
 
 **Why.** Only the VM knows whether it is busy (containers, sessions, jobs), but
 the control plane is where the deallocate permission and the logging already

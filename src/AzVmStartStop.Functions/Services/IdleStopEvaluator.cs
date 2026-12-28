@@ -79,12 +79,12 @@ public static class IdleStopEvaluator
         DateTimeOffset nowUtc,
         TimeSpan heartbeatMaxAge)
     {
-        if (!tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var thresholdRaw) ||
-            string.IsNullOrWhiteSpace(thresholdRaw))
+        if (!tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var thresholdRaw))
         {
             return new(IdleStopDecision.NotOptedIn, null, null, null);
         }
 
+        // A present but empty or malformed opt-in is a misconfiguration, not an opt-out.
         if (!int.TryParse(thresholdRaw.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var threshold) ||
             threshold <= 0)
         {

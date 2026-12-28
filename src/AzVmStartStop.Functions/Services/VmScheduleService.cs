@@ -135,7 +135,7 @@ public sealed class VmScheduleService : IVmScheduleService
                         continue;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(autoStopIdleMinutes))
+                    if (autoStopIdleMinutes is not null)
                     {
                         _logger.LogInformation(
                             "VM '{VmName}' has a cron action due in this window; idle auto-stop is not evaluated in this pass.",
@@ -287,8 +287,7 @@ public sealed class VmScheduleService : IVmScheduleService
         IReadOnlyDictionary<string, string> tags,
         CancellationToken cancellationToken)
     {
-        var evaluation = IdleStopEvaluator.Evaluate(tags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
-        if (evaluation.Decision == IdleStopDecision.NotOptedIn)
+        if (!tags.ContainsKey(TagNames.AutoStopIdleMinutes))
         {
             return IdleStopOutcome.None;
         }
@@ -299,29 +298,26 @@ public sealed class VmScheduleService : IVmScheduleService
             ["Action"] = "IdleStop",
         });
 
-        if (evaluation.Decision == IdleStopDecision.InvalidThreshold)
-        {
-            LogIdleDecision(name, tags, evaluation, evaluation.Decision.ToString(), powerState: null);
-            return IdleStopOutcome.Skipped;
-        }
-
         try
         {
             var powerState = await vm.GetPowerStateAsync(cancellationToken);
 
-            // Judge the tag timestamps against the current time, not the pass start:
-            // earlier VMs' operations can delay this one by minutes.
-            evaluation = IdleStopEvaluator.Evaluate(tags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
-
             // A stopped VM's reporter can't refresh its heartbeat or clear IdleSince,
-            // so stale tags are expected there and are not worth a warning.
+            // so stale or odd tags are expected there and are not worth a warning.
             if (!VmPowerState.ShouldStop(powerState))
             {
-                LogIdleDecision(name, tags, evaluation, "NotRunning", powerState);
+                LogIdleDecision(name, tags, evaluation: null, "NotRunning", powerState);
                 return IdleStopOutcome.None;
             }
 
-            LogIdleDecision(name, tags, evaluation, evaluation.Decision.ToString(), powerState);
+            // Re-read the tags and the clock right before deciding: the listing snapshot
+            // and the pass start can be minutes old by now (earlier VMs' operations), and
+            // the reporter may have cleared IdleSince in the meantime.
+            var currentTags = await vm.GetCurrentTagsAsync(cancellationToken)
+                ?? new Dictionary<string, string>();
+            var evaluation = IdleStopEvaluator.Evaluate(currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
+
+            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState);
 
             if (evaluation.Decision != IdleStopDecision.Stop)
             {
@@ -356,7 +352,7 @@ public sealed class VmScheduleService : IVmScheduleService
     private void LogIdleDecision(
         string name,
         IReadOnlyDictionary<string, string> tags,
-        IdleStopEvaluation evaluation,
+        IdleStopEvaluation? evaluation,
         string decision,
         string? powerState)
     {
@@ -364,7 +360,7 @@ public sealed class VmScheduleService : IVmScheduleService
         tags.TryGetValue(TagNames.IdleSince, out var idleSince);
         tags.TryGetValue(TagNames.IdleHeartbeat, out var heartbeat);
 
-        var level = evaluation.IsFailSafe && decision != "NotRunning" ? LogLevel.Warning : LogLevel.Information;
+        var level = evaluation is { IsFailSafe: true } ? LogLevel.Warning : LogLevel.Information;
         _logger.Log(
             level,
             "Evaluated idle auto-stop for VM '{VmName}': AutoStopIdleMinutes='{AutoStopIdleMinutes}', " +
@@ -376,8 +372,8 @@ public sealed class VmScheduleService : IVmScheduleService
             string.IsNullOrEmpty(idleSince) ? "(absent)" : idleSince,
             string.IsNullOrEmpty(heartbeat) ? "(absent)" : heartbeat,
             powerState ?? "unknown",
-            FormatMinutes(evaluation.IdleDuration),
-            FormatMinutes(evaluation.HeartbeatAge),
+            FormatMinutes(evaluation?.IdleDuration),
+            FormatMinutes(evaluation?.HeartbeatAge),
             _options.IdleHeartbeatMaxAgeMinutes,
             decision);
     }

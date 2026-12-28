@@ -234,6 +234,8 @@ public sealed class VmScheduleServiceTests
     [InlineData("0", "-120m", "-2m")] // non-positive opt-in
     [InlineData("-5", "-120m", "-2m")]
     [InlineData("1.5", "-120m", "-2m")]
+    [InlineData("", "-120m", "-2m")] // present but empty opt-in
+    [InlineData("  ", "-120m", "-2m")]
     public async Task RunAsync_IdleStop_FailsSafeOnInvalidOrStaleTags(string threshold, string? idleSince, string? heartbeat)
     {
         var vm = new FakeVm("vm", powerState: "running", tags: IdleTags(threshold, idleSince, heartbeat));
@@ -248,11 +250,29 @@ public sealed class VmScheduleServiceTests
     }
 
     [Theory]
-    [InlineData("-2m")] // idle tags look due
-    [InlineData("-600m")] // reporter stopped with the VM: stale, but not a warning
-    public async Task RunAsync_IdleStop_IgnoresVmThatIsNotRunning(string heartbeat)
+    [InlineData("60", "-2m")] // idle tags look due
+    [InlineData("60", "-600m")] // reporter stopped with the VM: stale, but not a warning
+    [InlineData("soon", "-2m")] // malformed opt-in only matters once the VM runs
+    public async Task RunAsync_IdleStop_IgnoresVmThatIsNotRunning(string threshold, string heartbeat)
     {
-        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", heartbeat));
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags(threshold, "-120m", heartbeat));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_UsesTagsReReadBeforeDeciding()
+    {
+        // Listed while idle, but the reporter cleared IdleSince before this VM's turn.
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            CurrentTags = IdleTags("60", null, "-1m"),
+        };
         var inventory = new FakeInventory(new FakeSubscription("sub", vm));
 
         var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
@@ -411,6 +431,12 @@ public sealed class VmScheduleServiceTests
         public string Id => $"/vm/{Name}";
 
         public IReadOnlyDictionary<string, string>? Tags { get; }
+
+        /// <summary>Tags returned by a re-read; defaults to the listing snapshot.</summary>
+        public IReadOnlyDictionary<string, string>? CurrentTags { get; set; }
+
+        public Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(CurrentTags ?? Tags);
 
         public int StartCount { get; private set; }
 
