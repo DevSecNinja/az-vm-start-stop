@@ -50,9 +50,32 @@ public interface IVmScheduleTarget
     /// <summary>The normalized (lower-case) power state, or <c>null</c> when unknown.</summary>
     Task<string?> GetPowerStateAsync(CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Reads the VM's current Resource Health availability status. Unlike the
+    /// instance view, its timestamp only moves when availability changes (a
+    /// start, restart or guest reboot), not on tag writes or extension updates.
+    /// </summary>
+    Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes one tag from the virtual machine, keeping all others, but only when
+    /// the VM's current tags still include <paramref name="requiredTagName"/>. The
+    /// update is conditional on the VM not having changed since it was read; a
+    /// concurrent change makes it fail rather than overwrite the other tags.
+    /// </summary>
+    Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken);
+
     /// <summary>Starts (powers on) the virtual machine.</summary>
     Task StartAsync(CancellationToken cancellationToken);
 
     /// <summary>Deallocates (stops) the virtual machine.</summary>
     Task DeallocateAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>A VM's Resource Health availability status.</summary>
+/// <param name="State">The availability state, e.g. <c>Available</c>, <c>Unavailable</c>, <c>Degraded</c>, <c>Unknown</c>.</param>
+/// <param name="Since">When the VM entered that state (Azure clock), or <c>null</c> when unknown.</param>
+public sealed record VmAvailability(string? State, DateTimeOffset? Since)
+{
+    public bool IsAvailable => string.Equals(State, "Available", StringComparison.OrdinalIgnoreCase);
 }

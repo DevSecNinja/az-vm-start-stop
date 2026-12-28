@@ -12,6 +12,7 @@ public sealed class VmScheduleService : IVmScheduleService
     private readonly AutoScheduleOptions _options;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _heartbeatMaxAge;
+    private readonly TimeSpan _postStartGrace;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<VmScheduleService> _logger;
 
@@ -35,6 +36,7 @@ public sealed class VmScheduleService : IVmScheduleService
         _options = options.Value;
         _operationTimeout = TimeSpan.FromSeconds(_options.OperationTimeoutSeconds);
         _heartbeatMaxAge = TimeSpan.FromMinutes(_options.IdleHeartbeatMaxAgeMinutes);
+        _postStartGrace = TimeSpan.FromMinutes(_options.PostStartGraceMinutes);
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -307,17 +309,30 @@ public sealed class VmScheduleService : IVmScheduleService
             if (!VmPowerState.ShouldStop(powerState))
             {
                 LogIdleDecision(name, tags, evaluation: null, "NotRunning", powerState);
+
+                // Clear the stale idle report now, so the VM can't be stopped on it again
+                // as soon as it is next started (before its reporter has run).
+                if (powerState is "deallocated" or "stopped" &&
+                    tags.TryGetValue(TagNames.IdleSince, out var staleIdleSince) &&
+                    !string.IsNullOrEmpty(staleIdleSince))
+                {
+                    await ClearIdleSinceAsync(vm, $"VM is {powerState}", cancellationToken);
+                }
+
                 return IdleStopOutcome.None;
             }
 
-            // Re-read the tags and the clock right before deciding: the listing snapshot
-            // and the pass start can be minutes old by now (earlier VMs' operations), and
-            // the reporter may have cleared IdleSince in the meantime.
+            // Read Resource Health first, then re-read the tags and the clock right before
+            // deciding: the listing snapshot and the pass start can be minutes old by now
+            // (earlier VMs' operations), and the reporter may have cleared IdleSince in the
+            // meantime, so keep the tag read as close to the decision as possible.
+            var availability = await TryGetAvailabilityAsync(vm, cancellationToken);
             var currentTags = await vm.GetCurrentTagsAsync(cancellationToken)
                 ?? new Dictionary<string, string>();
-            var evaluation = IdleStopEvaluator.Evaluate(currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
+            var evaluation = IdleStopEvaluator.Evaluate(
+                currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge, availability, _postStartGrace);
 
-            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState);
+            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState, availability);
 
             if (evaluation.Decision != IdleStopDecision.Stop)
             {
@@ -326,7 +341,7 @@ public sealed class VmScheduleService : IVmScheduleService
 
             if (_options.DryRun)
             {
-                _logger.LogInformation("[DryRun] Would deallocate idle VM '{VmName}'.", name);
+                _logger.LogInformation("[DryRun] Would deallocate idle VM '{VmName}' and clear its IdleSince tag.", name);
                 return IdleStopOutcome.Stopped;
             }
 
@@ -334,6 +349,7 @@ public sealed class VmScheduleService : IVmScheduleService
             if (await ExecuteWithTimeoutAsync(name, "deallocate", vm.DeallocateAsync, cancellationToken))
             {
                 _logger.LogInformation("VM '{VmName}' has stopped (deallocated) after being idle.", name);
+                await ClearIdleSinceAsync(vm, "after idle deallocate", cancellationToken);
             }
 
             return IdleStopOutcome.Stopped;
@@ -354,7 +370,8 @@ public sealed class VmScheduleService : IVmScheduleService
         IReadOnlyDictionary<string, string> tags,
         IdleStopEvaluation? evaluation,
         string decision,
-        string? powerState)
+        string? powerState,
+        VmAvailability? availability = null)
     {
         tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var threshold);
         tags.TryGetValue(TagNames.IdleSince, out var idleSince);
@@ -364,7 +381,8 @@ public sealed class VmScheduleService : IVmScheduleService
         _logger.Log(
             level,
             "Evaluated idle auto-stop for VM '{VmName}': AutoStopIdleMinutes='{AutoStopIdleMinutes}', " +
-            "IdleSince='{IdleSince}', IdleHeartbeat='{IdleHeartbeat}', power state '{PowerState}'; " +
+            "IdleSince='{IdleSince}', IdleHeartbeat='{IdleHeartbeat}', power state '{PowerState}', " +
+            "health '{AvailabilityState}' since {AvailableSinceUtc} (grace {PostStartGraceMinutes} min); " +
             "idle for {IdleMinutes} min, heartbeat age {HeartbeatAgeMinutes} min (max {HeartbeatMaxAgeMinutes}) " +
             "=> IdleDecision={IdleDecision}.",
             name,
@@ -372,10 +390,71 @@ public sealed class VmScheduleService : IVmScheduleService
             string.IsNullOrEmpty(idleSince) ? "(absent)" : idleSince,
             string.IsNullOrEmpty(heartbeat) ? "(absent)" : heartbeat,
             powerState ?? "unknown",
+            availability?.State ?? "n/a",
+            availability?.Since?.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture) ?? "n/a",
+            _options.PostStartGraceMinutes,
             FormatMinutes(evaluation?.IdleDuration),
             FormatMinutes(evaluation?.HeartbeatAge),
             _options.IdleHeartbeatMaxAgeMinutes,
             decision);
+    }
+
+    /// <summary>
+    /// Reads the VM's Resource Health status, or <c>null</c> (fail safe: no idle stop)
+    /// when it can't be read.
+    /// </summary>
+    private async Task<VmAvailability?> TryGetAvailabilityAsync(IVmScheduleTarget vm, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await vm.GetAvailabilityAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read Resource Health for VM '{VmName}'.", vm.Name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Deletes a not-running VM's <see cref="TagNames.IdleSince"/> so that, once it is
+    /// started again, the previous boot's idle report can't get it stopped before its
+    /// reporter has run. Best effort: a failure is logged and retried on later passes while the VM stays stopped.
+    /// </summary>
+    private async Task ClearIdleSinceAsync(IVmScheduleTarget vm, string reason, CancellationToken cancellationToken)
+    {
+        var name = vm.Name;
+        if (_options.DryRun)
+        {
+            _logger.LogInformation("[DryRun] Would clear the IdleSince tag on VM '{VmName}' ({Reason}).", name, reason);
+            return;
+        }
+
+        try
+        {
+            if (await ExecuteWithTimeoutAsync(
+                    name, "clear IdleSince",
+                    ct => vm.RemoveTagAsync(TagNames.IdleSince, TagNames.AutoStopIdleMinutes, ct),
+                    cancellationToken))
+            {
+                _logger.LogInformation("Cleared the IdleSince tag on VM '{VmName}' ({Reason}).", name, reason);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to clear the IdleSince tag on VM '{VmName}' ({Reason}); it is retried on later passes while the VM stays stopped.",
+                name, reason);
+        }
     }
 
     private static string FormatMinutes(TimeSpan? duration) =>

@@ -107,6 +107,9 @@ must be reachable only privately. Tracking: closed issue #28.
 
 ## 9. Idle-based auto-stop via self-reported tags
 
+> Amended by decision 10: the function no longer only reads the idle tags; it
+> also deletes `IdleSince` from stopped VMs.
+
 **Decision.** A VM opted in with `AutoStopIdleMinutes` reports idleness by
 writing `IdleSince` and `IdleHeartbeat` tags **on itself**, using its
 system-assigned managed identity with the built-in **Tag Contributor** role
@@ -143,3 +146,49 @@ provided the reporter clears `IdleSince` on boot.
 - _Infer idleness from Azure Monitor metrics_ (CPU, network). Rejected: low CPU
   does not mean idle for every workload, and it needs agents/data collection
   and extra permissions; the VM can judge its own activity better.
+
+## 10. Guard against stale idle reports after a start
+
+**Decision.** This replaces decision 9's "the function only reads tags". Two
+guards:
+
+- The function deletes the `IdleSince` tag (and only that tag) from a VM opted
+  in with `AutoStopIdleMinutes` when it sees the VM `deallocated` or `stopped`,
+  and right after its own idle deallocate. It does that with a VM `PATCH` under
+  its existing `Virtual Machine Contributor` role, conditional on the ETag it
+  just read, so a concurrent tag edit can't be overwritten. Every delete is
+  logged; a failed delete is a warning, never fails the pass, and is retried on
+  later passes while the VM stays stopped. `DryRun` only logs it.
+- It skips the idle stop until the VM has been `Available` in Resource Health
+  for `AutoSchedule:PostStartGraceMinutes` (default 20), and fails safe with a
+  warning when Resource Health can't be read.
+  `Microsoft.ResourceHealth/availabilityStatuses/read` is part of
+  `Virtual Machine Contributor`.
+
+**Why.** After a start the tags still hold the previous boot's `IdleSince` next
+to a heartbeat that can still look fresh, until the reporter's first run after
+boot. Booting, IMDS or the network can delay that run, and in that window the
+function could deallocate the VM again while its owner is logging in. Resource
+Health's "available since" time is lifecycle-specific: it moves on a start,
+restart or a reboot from inside the guest, but not on tag writes or extension
+updates, and it is on Azure's clock. Clearing `IdleSince` while the VM is down
+removes the stale report at its source, whatever the boot timing.
+
+**Alternatives.**
+
+- _A grace period from the instance view's `ProvisioningState/succeeded` time._
+  Rejected: that time moves on every control-plane operation, including the
+  reporter's own tag writes every 5 minutes, so the grace would never end.
+- _Compare that time with `IdleHeartbeat`._ Rejected: it compares Azure's clock
+  with the guest's, so a skewed guest clock either lets a stale report through
+  or blocks idle stops for good.
+- _Rely on the reporter alone._ Rejected: it can't run before the guest has
+  booted, which is exactly the window at risk.
+- _Read start events from the Activity Log._ Rejected: extra permissions and
+  ingestion delays of minutes.
+
+**Limit.** Resource Health can lag a state change by a few minutes, so a stop
+and start completed within one pass might not register, and neither guard would
+see it. A deallocate or stop shuts the guest down gracefully, so the reporter
+clearing `IdleSince` on shutdown closes that gap for normal stops. It should
+also clear it on boot, before refreshing `IdleHeartbeat`.

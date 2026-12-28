@@ -306,6 +306,159 @@ public sealed class VmScheduleServiceTests
 
         Assert.Equal(1, summary.Stopped);
         Assert.Equal(0, vm.DeallocateCount);
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    // availableSince is minutes relative to WindowEnd (Azure clock); the default
+    // post-start grace is 20 minutes.
+    [Theory]
+    [InlineData("-2m", -19.0, false)] // started 19 min ago: still in the grace period
+    [InlineData("-2m", -20.0, true)] // grace period over
+    [InlineData("+1m", -5.0, false)] // guest clock fast: grace still applies (Azure clock)
+    [InlineData("-4m", -600.0, true)] // guest clock slow: no false "recent start"
+    public async Task RunAsync_IdleStop_SkipsDuringPostStartGrace(string heartbeat, double availableSinceMinutes, bool expectStop)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", heartbeat))
+        {
+            Availability = new("Available", WindowEnd.AddMinutes(availableSinceMinutes)),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(expectStop ? 1 : 0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(expectStop ? 1 : 0, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData("Unavailable")] // e.g. still starting or rebooting
+    [InlineData("Degraded")]
+    [InlineData("Unknown")]
+    public async Task RunAsync_IdleStop_SkipsWhenResourceHealthIsNotAvailable(string state)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            Availability = new(state, WindowEnd.AddDays(-1)),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData(false)] // no timestamp
+    [InlineData(true)] // lookup throws
+    public async Task RunAsync_IdleStop_FailsSafeWhenResourceHealthUnknown(bool throwOnHealth)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            Availability = new("Available", null),
+            ThrowOnHealth = throwOnHealth,
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(1, summary.Skipped);
+        Assert.Equal(0, summary.Failed);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_ReadsTagsLastBeforeDeciding()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(new[] { "health", "tags" }, vm.Reads);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_ClearsIdleSinceAfterDeallocating()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(1, vm.DeallocateCount);
+        Assert.Equal(new[] { TagNames.IdleSince }, vm.RemovedTags);
+    }
+
+    [Theory]
+    [InlineData("deallocated", "60", "-120m", true)]
+    [InlineData("stopped", "60", "-120m", true)]
+    [InlineData("deallocated", "soon", "-120m", true)] // opted in, even if malformed
+    [InlineData("deallocated", "60", null, false)] // nothing to clear
+    [InlineData("deallocated", null, "-120m", false)] // not opted in: never touched
+    [InlineData("deallocating", "60", "-120m", false)] // transitional: retried next pass
+    [InlineData("starting", "60", "-120m", false)]
+    [InlineData(null, "60", "-120m", false)] // unknown power state
+    public async Task RunAsync_IdleStop_ClearsIdleSinceOnStoppedVm(string? powerState, string? threshold, string? idleSince, bool expectClear)
+    {
+        var vm = new FakeVm("vm", powerState: powerState, tags: IdleTags(threshold, idleSince, "-600m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(expectClear ? new[] { TagNames.IdleSince } : Array.Empty<string>(), vm.RemovedTags);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, summary.Failed);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_DoesNotClearIdleSinceWhenOptInRemovedSinceListing()
+    {
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"))
+        {
+            CurrentTags = IdleTags(null, "-120m", "-600m"),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_DryRun_DoesNotClearIdleSince()
+    {
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory, dryRun: true).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_TagClearFailure_DoesNotFailTheRun()
+    {
+        var stopped = new FakeVm("stopped", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"))
+        {
+            ThrowOnRemoveTag = true,
+        };
+        var idle = new FakeVm("idle", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            ThrowOnRemoveTag = true,
+        };
+        var other = new FakeVm("other", powerState: "deallocated", tags: new() { [TagNames.AutoStart] = Due });
+        var inventory = new FakeInventory(new FakeSubscription("sub", stopped, idle, other));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Failed);
+        Assert.Equal(1, summary.Stopped);
+        Assert.Equal(1, idle.DeallocateCount);
+        Assert.Equal(1, summary.Started);
+        Assert.Equal(1, other.StartCount);
     }
 
     // The pass started at WindowEnd, but this VM is evaluated 6 minutes later
@@ -435,8 +588,14 @@ public sealed class VmScheduleServiceTests
         /// <summary>Tags returned by a re-read; defaults to the listing snapshot.</summary>
         public IReadOnlyDictionary<string, string>? CurrentTags { get; set; }
 
-        public Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(CurrentTags ?? Tags);
+        /// <summary>Order of the reads the idle evaluation made.</summary>
+        public List<string> Reads { get; } = new();
+
+        public Task<IReadOnlyDictionary<string, string>?> GetCurrentTagsAsync(CancellationToken cancellationToken)
+        {
+            Reads.Add("tags");
+            return Task.FromResult(CurrentTags ?? Tags);
+        }
 
         public int StartCount { get; private set; }
 
@@ -444,10 +603,43 @@ public sealed class VmScheduleServiceTests
 
         public int PowerStateCount { get; private set; }
 
+        /// <summary>Resource Health status; available for a long time by default.</summary>
+        public VmAvailability Availability { get; set; } = new("Available", WindowEnd.AddDays(-1));
+
+        public bool ThrowOnHealth { get; set; }
+
+        public bool ThrowOnRemoveTag { get; set; }
+
+        public List<string> RemovedTags { get; } = new();
+
         public Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
         {
             PowerStateCount++;
             return Task.FromResult(_powerState);
+        }
+
+        public Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken)
+        {
+            Reads.Add("health");
+            return ThrowOnHealth
+                ? throw new InvalidOperationException("Simulated Resource Health failure.")
+                : Task.FromResult(Availability);
+        }
+
+        public Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken)
+        {
+            if (ThrowOnRemoveTag)
+            {
+                throw new InvalidOperationException("Simulated tag write failure.");
+            }
+
+            var current = CurrentTags ?? Tags;
+            if (current is not null && current.ContainsKey(tagName) && current.ContainsKey(requiredTagName))
+            {
+                RemovedTags.Add(tagName);
+            }
+
+            return Task.CompletedTask;
         }
 
         public async Task StartAsync(CancellationToken cancellationToken)

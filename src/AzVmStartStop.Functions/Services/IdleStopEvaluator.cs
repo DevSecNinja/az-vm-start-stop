@@ -26,6 +26,24 @@ public enum IdleStopDecision
     /// <summary>The VM reports it is busy (no <see cref="TagNames.IdleSince"/>).</summary>
     NotIdle,
 
+    /// <summary>
+    /// The VM's Resource Health could not be read, so a recent start or reboot
+    /// can't be ruled out.
+    /// </summary>
+    HealthUnknown,
+
+    /// <summary>
+    /// Resource Health doesn't report the VM as <c>Available</c> (for example
+    /// while it is still starting or rebooting).
+    /// </summary>
+    NotAvailable,
+
+    /// <summary>
+    /// The VM became available (started, restarted or rebooted) less than the
+    /// post-start grace period ago, so its idle report may predate that boot.
+    /// </summary>
+    PostStartGrace,
+
     /// <summary>The VM is idle, but not yet for the opted-in number of minutes.</summary>
     NotYetDue,
 
@@ -49,7 +67,8 @@ public sealed record IdleStopEvaluation(
         IdleStopDecision.HeartbeatMissing or
         IdleStopDecision.HeartbeatInvalid or
         IdleStopDecision.HeartbeatStale or
-        IdleStopDecision.IdleSinceInvalid;
+        IdleStopDecision.IdleSinceInvalid or
+        IdleStopDecision.HealthUnknown;
 }
 
 /// <summary>
@@ -73,11 +92,18 @@ public static class IdleStopEvaluator
         "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
     };
 
-    /// <summary>Evaluates a VM's idle tags at <paramref name="nowUtc"/>.</summary>
+    /// <summary>
+    /// Evaluates a VM's idle tags at <paramref name="nowUtc"/>.
+    /// <paramref name="availability"/> is the VM's current Resource Health
+    /// status, or <c>null</c> when it couldn't be read. Its timestamps come from
+    /// Azure, so the post-start grace doesn't depend on the guest's clock.
+    /// </summary>
     public static IdleStopEvaluation Evaluate(
         IReadOnlyDictionary<string, string> tags,
         DateTimeOffset nowUtc,
-        TimeSpan heartbeatMaxAge)
+        TimeSpan heartbeatMaxAge,
+        VmAvailability? availability,
+        TimeSpan postStartGrace)
     {
         if (!tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var thresholdRaw))
         {
@@ -116,6 +142,23 @@ public static class IdleStopEvaluator
         if (!TryParseAge(idleSinceRaw, nowUtc, out var idleDuration))
         {
             return new(IdleStopDecision.IdleSinceInvalid, threshold, null, heartbeatAge);
+        }
+
+        // After a start or reboot the tags still hold the previous boot's IdleSince
+        // and a heartbeat that can still look fresh, until the reporter's first run.
+        if (availability is not { Since: { } availableSince })
+        {
+            return new(IdleStopDecision.HealthUnknown, threshold, idleDuration, heartbeatAge);
+        }
+
+        if (!availability.IsAvailable)
+        {
+            return new(IdleStopDecision.NotAvailable, threshold, idleDuration, heartbeatAge);
+        }
+
+        if (nowUtc - availableSince < postStartGrace)
+        {
+            return new(IdleStopDecision.PostStartGrace, threshold, idleDuration, heartbeatAge);
         }
 
         var decision = idleDuration >= TimeSpan.FromMinutes(threshold)
