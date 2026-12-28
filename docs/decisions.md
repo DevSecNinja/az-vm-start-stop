@@ -104,3 +104,42 @@ cost/complexity is not justified here.
 
 **Revisit if.** The workload moves to a production/regulated tenant, or storage
 must be reachable only privately. Tracking: closed issue #28.
+
+## 9. Idle-based auto-stop via self-reported tags
+
+**Decision.** A VM opted in with `AutoStopIdleMinutes` reports idleness by
+writing `IdleSince` and `IdleHeartbeat` tags **on itself**, using its
+system-assigned managed identity with the built-in **Tag Contributor** role
+scoped to that VM only. The existing timer function reads the tags and is still
+the only principal that deallocates. It acts only on a running VM with a fresh
+heartbeat (`AutoSchedule:IdleHeartbeatMaxAgeMinutes`, default 15) that has been
+idle for at least the opted-in minutes; anything missing, stale, unparseable or
+more than 2 minutes in the future (clock-skew tolerance) means no action and a
+warning. Before deciding, it re-reads the VM's tags and the clock, so a slow
+pass can't act on a heartbeat that has since gone stale or an `IdleSince` the
+reporter has since cleared.
+
+**Why.** Only the VM knows whether it is busy (containers, sessions, jobs), but
+the control plane is where the deallocate permission and the logging already
+live. Tags are a channel both sides can use with no new infrastructure, and
+`Tag Contributor` on one VM cannot start, stop or modify it: the worst a
+compromised VM can do is edit its own tags, which at most gets that same VM
+started or stopped. The heartbeat makes a dead or removed reporter fail safe,
+since its leftover `IdleSince` would otherwise look like a long idle period.
+Running idle stop only when no cron action is due keeps it from fighting an
+`AutoStart` in the same pass; a just-started VM has no fresh idle report anyway,
+provided the reporter clears `IdleSince` on boot.
+
+**Alternatives.**
+
+- _Let the VM deallocate itself_ (e.g. `Virtual Machine Contributor` on its own
+  VM, or `shutdown` inside the guest). Rejected: the VM would hold a
+  control-plane write role over itself, and an in-guest shutdown stops the OS
+  but keeps the VM allocated and billed. It also bypasses the function's dry
+  run and logging.
+- _A queue or HTTP endpoint the VM posts to._ Rejected: needs a new resource,
+  a new trigger and inbound surface (decision 8 keeps the app timer-only), plus
+  per-VM credentials for the queue. Tags need none of that.
+- _Infer idleness from Azure Monitor metrics_ (CPU, network). Rejected: low CPU
+  does not mean idle for every workload, and it needs agents/data collection
+  and extra permissions; the VM can judge its own activity better.

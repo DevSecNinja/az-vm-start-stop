@@ -13,9 +13,10 @@ tags, evaluated in a per-VM (or default) time zone.
 | `IVmScheduleService` / `VmScheduleService`         | `Services/VmScheduleService.cs`                          | Orchestrates a pass: enumerates subscriptions/VMs, evaluates tags, decides start/stop/skip, performs the action, and produces a `ScheduleRunSummary`. Owns all logging, counting and error handling.                         |
 | `IVmInventory` / `ArmVmInventory`                  | `Services/IVmInventory.cs`, `Services/ArmVmInventory.cs` | Abstraction over the Azure Resource Manager SDK. Yields subscriptions and their VMs; the ARM implementation wraps `ArmClient`, `SubscriptionResource` and `VirtualMachineResource`. Keeps `VmScheduleService` unit-testable. |
 | `ICronScheduleEvaluator` / `CronScheduleEvaluator` | `Services/CronScheduleEvaluator.cs`                      | Decides whether a 5-field cron expression has an occurrence in the UTC window, evaluated in a resolved time zone. Uses `NCrontab`.                                                                                           |
+| `IdleStopEvaluator`                                | `Services/IdleStopEvaluator.cs`                          | Pure, fail-safe decision for idle-based auto-stop from the `AutoStopIdleMinutes`, `IdleSince` and `IdleHeartbeat` tags (opt-in, heartbeat freshness, idle duration).                                                         |
 | `VmPowerState`                                     | `Services/VmPowerState.cs`                               | Interprets instance-view power-state codes and decides whether a start/stop is applicable.                                                                                                                                   |
-| `AutoScheduleOptions`                              | `Options/AutoScheduleOptions.cs`                         | Bound configuration (default time zone, window, subscriptions, dry-run, operation timeout).                                                                                                                                  |
-| `TagNames`                                         | `TagNames.cs`                                            | Tag names that drive behaviour (`AutoStart`, `AutoStop`, `AutoStartTimeZone`, `AutoStopTimeZone`).                                                                                                                           |
+| `AutoScheduleOptions`                              | `Options/AutoScheduleOptions.cs`                         | Bound configuration (default time zone, window, subscriptions, dry-run, operation timeout, idle heartbeat max age).                                                                                                          |
+| `TagNames`                                         | `TagNames.cs`                                            | Tag names that drive behaviour (`AutoStart`, `AutoStop`, `AutoStartTimeZone`, `AutoStopTimeZone`, `AutoStopIdleMinutes`, `IdleSince`, `IdleHeartbeat`).                                                                      |
 
 ## Request flow
 
@@ -26,10 +27,17 @@ tags, evaluated in a per-VM (or default) time zone.
    it reads tags, asks `CronScheduleEvaluator` whether `AutoStart`/`AutoStop`
    are due in the window, checks the current power state, and (unless
    `DryRun`) starts or deallocates the VM.
-4. Start/deallocate operations wait for completion, bounded by
+4. When neither cron is due and the VM is opted in with `AutoStopIdleMinutes`,
+   the service checks that the VM is running, then re-reads its tags and asks
+   `IdleStopEvaluator` to judge them against the current time, so a slow pass
+   can't act on a stale snapshot. If the heartbeat is fresh and the VM has been
+   idle long enough, it is deallocated (unless `DryRun`).
+5. Start/deallocate operations wait for completion, bounded by
    `OperationTimeoutSeconds`. A confirmed action logs both a "…fired" and a
    "…has started/stopped" line.
-5. The pass logs a summary: `Scanned / Started / Stopped / Skipped / Failed`.
+6. The pass logs a summary: `Scanned / Started / Stopped / Skipped / Failed`.
+   Idle stops count as `Stopped`; idle evaluations blocked by the fail safe
+   count as `Skipped`.
 
 ## Tag contract
 
@@ -38,6 +46,30 @@ tags, evaluated in a per-VM (or default) time zone.
 - `AutoStartTimeZone` / `AutoStopTimeZone` (optional): IANA (e.g.
   `Europe/Amsterdam`) or Windows (e.g. `W. Europe Standard Time`) id. Falls back
   to `AutoSchedule:DefaultTimeZone`, and finally UTC.
+- `AutoStopIdleMinutes` (optional, owner-set): positive integer; opts the VM in
+  to idle-based auto-stop.
+- `IdleSince` / `IdleHeartbeat` (reporter-set): ISO 8601 UTC timestamps written
+  by an idle reporter on the VM itself. `IdleSince` is absent or empty while the
+  VM is busy; `IdleHeartbeat` is refreshed every ~5 minutes either way.
+
+## Idle reporting
+
+```mermaid
+flowchart LR
+    R[Idle reporter on VM] -->|IMDS token| MI[VM system-assigned identity]
+    MI -->|Tag Contributor on own VM: PATCH tags| T[(VM tags)]
+    F[Schedule function] -->|reads| T
+    F -->|Virtual Machine Contributor: deallocate| VM[VM]
+```
+
+The VM never deallocates itself. Its reporter (in
+[DevSecNinja/docker](https://github.com/DevSecNinja/docker)) uses the VM's
+system-assigned managed identity, granted **Tag Contributor** on that VM only,
+to `PATCH <vmResourceId>/providers/Microsoft.Resources/tags/default`
+(api-version `2021-04-01`) with `operation: Merge` to set tags and `Delete` to
+clear `IdleSince`. It must clear `IdleSince` on boot so a freshly started VM is
+not considered idle. The function stays the only principal that can
+deallocate. See decision 9 in [`docs/decisions.md`](decisions.md).
 
 ## Infrastructure (Bicep, `infra/main.bicep`)
 
@@ -57,6 +89,9 @@ tags, evaluated in a per-VM (or default) time zone.
   federation**; the running function uses its **user-assigned managed identity**.
 - Least privilege: the function only needs `Virtual Machine Contributor` over
   the target scope, plus the ability to list the subscriptions it should scan.
+- VMs that report idleness hold only **Tag Contributor** on themselves. A
+  compromised VM can edit its own tags, i.e. get itself started or stopped,
+  but cannot act on any other resource.
 
 ## Deployment
 

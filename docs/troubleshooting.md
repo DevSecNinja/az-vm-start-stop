@@ -6,13 +6,14 @@ properties so you can filter precisely.
 
 ## Structured properties (`customDimensions`)
 
-| Property                                            | Where                | Use                                                                   |
-| --------------------------------------------------- | -------------------- | --------------------------------------------------------------------- |
-| `RunId`                                             | every line in a pass | Group all logs for a single invocation.                               |
-| `BuildSha`                                          | every line in a pass | Short commit SHA of the deployed function version that wrote the log. |
-| `VmName`, `ResourceGroup`, `SubscriptionId`, `VmId` | per-VM lines         | Filter to one VM.                                                     |
-| `Action`                                            | during a start/stop  | `Start` or `Stop`.                                                    |
-| `DryRun`, `WindowStartUtc`, `WindowEndUtc`          | pass scope           | Run context.                                                          |
+| Property                                                                                              | Where                 | Use                                                                   |
+| ----------------------------------------------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------- |
+| `RunId`                                                                                               | every line in a pass  | Group all logs for a single invocation.                               |
+| `BuildSha`                                                                                            | every line in a pass  | Short commit SHA of the deployed function version that wrote the log. |
+| `VmName`, `ResourceGroup`, `SubscriptionId`, `VmId`                                                   | per-VM lines          | Filter to one VM.                                                     |
+| `Action`                                                                                              | during a start/stop   | `Start`, `Stop` or `IdleStop`.                                        |
+| `DryRun`, `WindowStartUtc`, `WindowEndUtc`                                                            | pass scope            | Run context.                                                          |
+| `IdleDecision`, `IdleMinutes`, `HeartbeatAgeMinutes`, `AutoStopIdleMinutes`, `HeartbeatMaxAgeMinutes` | idle evaluation lines | Why an idle-opted-in VM was or wasn't stopped.                        |
 
 ## Key queries
 
@@ -55,6 +56,27 @@ union traces, exceptions
 | order by timestamp desc
 ```
 
+**Idle auto-stop decisions** (why an idle-opted-in VM was or wasn't stopped):
+
+```kusto
+traces
+| where timestamp > ago(1d)
+| where isnotempty(customDimensions.IdleDecision)
+| project timestamp,
+    VmName = tostring(customDimensions.VmName),
+    Decision = tostring(customDimensions.IdleDecision),
+    IdleMinutes = tostring(customDimensions.IdleMinutes),
+    Threshold = tostring(customDimensions.AutoStopIdleMinutes),
+    HeartbeatAgeMinutes = tostring(customDimensions.HeartbeatAgeMinutes),
+    RunId = tostring(customDimensions.RunId),
+    severityLevel
+| order by timestamp desc
+```
+
+`IdleDecision` is one of `Stop`, `NotYetDue`, `NotIdle`, `NotRunning`, or a
+fail-safe value logged as a warning: `HeartbeatMissing`, `HeartbeatStale`,
+`HeartbeatInvalid`, `IdleSinceInvalid`, `InvalidThreshold`.
+
 ## Log message reference
 
 - `No SubscriptionIds configured; scanning all subscriptions accessible…` /
@@ -73,8 +95,26 @@ union traces, exceptions
 - `Failed to <Start|Stop> VM '<name>'.` — the VM operation threw.
 - `Failed to list or process virtual machines in subscription '<id>'…` — often a
   permissions issue on the managed identity.
+- `Evaluated idle auto-stop for VM '<name>': AutoStopIdleMinutes='…', IdleSince='…',
+  IdleHeartbeat='…', power state '…'; idle for … min, heartbeat age … min (max …)
+  => IdleDecision=…`: the full idle decision with the raw tag values.
+- `Deallocating idle VM '<name>'.` → `VM '<name>' has stopped (deallocated) after
+  being idle.`
 
 ## Common problems
+
+**An idle VM is not stopped.**
+Run the idle decisions query above. `HeartbeatMissing` or `HeartbeatStale` means
+the reporter on the VM is not running or cannot write tags (check its
+**Tag Contributor** assignment on the VM). `HeartbeatInvalid` or
+`IdleSinceInvalid` means a value is not an ISO 8601 UTC timestamp, or is more
+than 2 minutes in the future (check the VM's clock). `NotIdle` means the
+reporter considers the VM busy. A VM with a cron action due in the same pass is
+not idle-evaluated in that pass.
+
+**A VM is stopped right after it was started.**
+The reporter must clear `IdleSince` on boot. If it doesn't, the old timestamp
+plus the first fresh heartbeat looks like a long idle period.
 
 **A VM never starts/stops and never appears in the logs.**
 Check the `Scanning subscription '<id>'` lines. If the VM's subscription is

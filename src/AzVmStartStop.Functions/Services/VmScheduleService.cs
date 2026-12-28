@@ -11,18 +11,31 @@ public sealed class VmScheduleService : IVmScheduleService
     private readonly ICronScheduleEvaluator _evaluator;
     private readonly AutoScheduleOptions _options;
     private readonly TimeSpan _operationTimeout;
+    private readonly TimeSpan _heartbeatMaxAge;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<VmScheduleService> _logger;
+
+    private enum IdleStopOutcome
+    {
+        None,
+        Stopped,
+        Skipped,
+        Failed,
+    }
 
     public VmScheduleService(
         IVmInventory inventory,
         ICronScheduleEvaluator evaluator,
         IOptions<AutoScheduleOptions> options,
+        TimeProvider timeProvider,
         ILogger<VmScheduleService> logger)
     {
         _inventory = inventory;
         _evaluator = evaluator;
         _options = options.Value;
         _operationTimeout = TimeSpan.FromSeconds(_options.OperationTimeoutSeconds);
+        _heartbeatMaxAge = TimeSpan.FromMinutes(_options.IdleHeartbeatMaxAgeMinutes);
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -81,16 +94,19 @@ public sealed class VmScheduleService : IVmScheduleService
                     tags.TryGetValue(TagNames.AutoStop, out var autoStopCron);
                     tags.TryGetValue(TagNames.AutoStartTimeZone, out var autoStartTz);
                     tags.TryGetValue(TagNames.AutoStopTimeZone, out var autoStopTz);
+                    tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var autoStopIdleMinutes);
 
                     _logger.LogInformation(
                         "Scanned VM '{VmName}'; tags=[{TagKeys}]; AutoStart='{AutoStart}' (tz='{AutoStartTz}'), " +
-                        "AutoStop='{AutoStop}' (tz='{AutoStopTz}'). Evaluating due schedules next.",
+                        "AutoStop='{AutoStop}' (tz='{AutoStopTz}'), AutoStopIdleMinutes='{AutoStopIdleMinutes}'. " +
+                        "Evaluating due schedules next.",
                         name,
                         tagKeys,
                         autoStartCron ?? "(absent)",
                         autoStartTz ?? "(default)",
                         autoStopCron ?? "(absent)",
-                        autoStopTz ?? "(default)");
+                        autoStopTz ?? "(default)",
+                        autoStopIdleMinutes ?? "(absent)");
 
                     var startDue = IsDue(tags, TagNames.AutoStart, TagNames.AutoStartTimeZone, windowStartUtc, windowEndUtc);
                     var stopDue = IsDue(tags, TagNames.AutoStop, TagNames.AutoStopTimeZone, windowStartUtc, windowEndUtc);
@@ -98,9 +114,32 @@ public sealed class VmScheduleService : IVmScheduleService
                     if (!startDue && !stopDue)
                     {
                         _logger.LogInformation(
-                            "VM '{VmName}' has no AutoStart/AutoStop occurrence due in this window; nothing to do.",
+                            "VM '{VmName}' has no AutoStart/AutoStop occurrence due in this window.",
                             name);
+
+                        // Idle-based stop only runs when no cron action is due, so a VM
+                        // that an AutoStart cron starts in this pass is never idle-stopped.
+                        switch (await EvaluateIdleStopAsync(vm, tags, cancellationToken))
+                        {
+                            case IdleStopOutcome.Stopped:
+                                stopped++;
+                                break;
+                            case IdleStopOutcome.Skipped:
+                                skipped++;
+                                break;
+                            case IdleStopOutcome.Failed:
+                                failed++;
+                                break;
+                        }
+
                         continue;
+                    }
+
+                    if (autoStopIdleMinutes is not null)
+                    {
+                        _logger.LogInformation(
+                            "VM '{VmName}' has a cron action due in this window; idle auto-stop is not evaluated in this pass.",
+                            name);
                     }
 
                     if (startDue && stopDue)
@@ -237,6 +276,112 @@ public sealed class VmScheduleService : IVmScheduleService
             return false;
         }
     }
+
+    /// <summary>
+    /// Deallocates a running VM that reported itself idle for at least its
+    /// <see cref="TagNames.AutoStopIdleMinutes"/>, with a fresh heartbeat.
+    /// Anything missing, stale or malformed blocks the action (fail safe).
+    /// </summary>
+    private async Task<IdleStopOutcome> EvaluateIdleStopAsync(
+        IVmScheduleTarget vm,
+        IReadOnlyDictionary<string, string> tags,
+        CancellationToken cancellationToken)
+    {
+        if (!tags.ContainsKey(TagNames.AutoStopIdleMinutes))
+        {
+            return IdleStopOutcome.None;
+        }
+
+        var name = vm.Name;
+        using var actionScope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["Action"] = "IdleStop",
+        });
+
+        try
+        {
+            var powerState = await vm.GetPowerStateAsync(cancellationToken);
+
+            // A stopped VM's reporter can't refresh its heartbeat or clear IdleSince,
+            // so stale or odd tags are expected there and are not worth a warning.
+            if (!VmPowerState.ShouldStop(powerState))
+            {
+                LogIdleDecision(name, tags, evaluation: null, "NotRunning", powerState);
+                return IdleStopOutcome.None;
+            }
+
+            // Re-read the tags and the clock right before deciding: the listing snapshot
+            // and the pass start can be minutes old by now (earlier VMs' operations), and
+            // the reporter may have cleared IdleSince in the meantime.
+            var currentTags = await vm.GetCurrentTagsAsync(cancellationToken)
+                ?? new Dictionary<string, string>();
+            var evaluation = IdleStopEvaluator.Evaluate(currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge);
+
+            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState);
+
+            if (evaluation.Decision != IdleStopDecision.Stop)
+            {
+                return evaluation.IsFailSafe ? IdleStopOutcome.Skipped : IdleStopOutcome.None;
+            }
+
+            if (_options.DryRun)
+            {
+                _logger.LogInformation("[DryRun] Would deallocate idle VM '{VmName}'.", name);
+                return IdleStopOutcome.Stopped;
+            }
+
+            _logger.LogInformation("Deallocating idle VM '{VmName}'.", name);
+            if (await ExecuteWithTimeoutAsync(name, "deallocate", vm.DeallocateAsync, cancellationToken))
+            {
+                _logger.LogInformation("VM '{VmName}' has stopped (deallocated) after being idle.", name);
+            }
+
+            return IdleStopOutcome.Stopped;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to {Action} VM '{VmName}'.", "IdleStop", name);
+            return IdleStopOutcome.Failed;
+        }
+    }
+
+    private void LogIdleDecision(
+        string name,
+        IReadOnlyDictionary<string, string> tags,
+        IdleStopEvaluation? evaluation,
+        string decision,
+        string? powerState)
+    {
+        tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var threshold);
+        tags.TryGetValue(TagNames.IdleSince, out var idleSince);
+        tags.TryGetValue(TagNames.IdleHeartbeat, out var heartbeat);
+
+        var level = evaluation is { IsFailSafe: true } ? LogLevel.Warning : LogLevel.Information;
+        _logger.Log(
+            level,
+            "Evaluated idle auto-stop for VM '{VmName}': AutoStopIdleMinutes='{AutoStopIdleMinutes}', " +
+            "IdleSince='{IdleSince}', IdleHeartbeat='{IdleHeartbeat}', power state '{PowerState}'; " +
+            "idle for {IdleMinutes} min, heartbeat age {HeartbeatAgeMinutes} min (max {HeartbeatMaxAgeMinutes}) " +
+            "=> IdleDecision={IdleDecision}.",
+            name,
+            threshold ?? "(absent)",
+            string.IsNullOrEmpty(idleSince) ? "(absent)" : idleSince,
+            string.IsNullOrEmpty(heartbeat) ? "(absent)" : heartbeat,
+            powerState ?? "unknown",
+            FormatMinutes(evaluation?.IdleDuration),
+            FormatMinutes(evaluation?.HeartbeatAge),
+            _options.IdleHeartbeatMaxAgeMinutes,
+            decision);
+    }
+
+    private static string FormatMinutes(TimeSpan? duration) =>
+        duration is { } value
+            ? Math.Round(value.TotalMinutes, 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "n/a";
 
     private bool IsDue(
         IReadOnlyDictionary<string, string> tags,
