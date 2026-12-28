@@ -422,7 +422,7 @@ public sealed class VmScheduleService : IVmScheduleService
     /// <summary>
     /// Deletes a not-running VM's <see cref="TagNames.IdleSince"/> so that, once it is
     /// started again, the previous boot's idle report can't get it stopped before its
-    /// reporter has run. Best effort: a failure is logged and retried on the next pass.
+    /// reporter has run. Best effort: a failure is logged and retried on later passes while the VM stays stopped.
     /// </summary>
     private async Task ClearIdleSinceAsync(IVmScheduleTarget vm, string reason, CancellationToken cancellationToken)
     {
@@ -436,7 +436,9 @@ public sealed class VmScheduleService : IVmScheduleService
         try
         {
             if (await ExecuteWithTimeoutAsync(
-                    name, "clear IdleSince", ct => vm.RemoveTagAsync(TagNames.IdleSince, ct), cancellationToken))
+                    name, "clear IdleSince",
+                    ct => vm.RemoveTagAsync(TagNames.IdleSince, TagNames.AutoStopIdleMinutes, ct),
+                    cancellationToken))
             {
                 _logger.LogInformation("Cleared the IdleSince tag on VM '{VmName}' ({Reason}).", name, reason);
             }
@@ -449,7 +451,7 @@ public sealed class VmScheduleService : IVmScheduleService
         {
             _logger.LogWarning(
                 ex,
-                "Failed to clear the IdleSince tag on VM '{VmName}' ({Reason}); it will be retried on the next pass.",
+                "Failed to clear the IdleSince tag on VM '{VmName}' ({Reason}); it is retried on later passes while the VM stays stopped.",
                 name, reason);
         }
     }

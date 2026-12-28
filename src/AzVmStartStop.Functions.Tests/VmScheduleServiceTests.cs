@@ -403,6 +403,20 @@ public sealed class VmScheduleServiceTests
     }
 
     [Fact]
+    public async Task RunAsync_IdleStop_DoesNotClearIdleSinceWhenOptInRemovedSinceListing()
+    {
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"))
+        {
+            CurrentTags = IdleTags(null, "-120m", "-600m"),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Empty(vm.RemovedTags);
+    }
+
+    [Fact]
     public async Task RunAsync_IdleStop_DryRun_DoesNotClearIdleSince()
     {
         var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", "-600m"));
@@ -592,14 +606,19 @@ public sealed class VmScheduleServiceTests
                 ? throw new InvalidOperationException("Simulated Resource Health failure.")
                 : Task.FromResult(Availability);
 
-        public Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
+        public Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken)
         {
             if (ThrowOnRemoveTag)
             {
                 throw new InvalidOperationException("Simulated tag write failure.");
             }
 
-            RemovedTags.Add(tagName);
+            var current = CurrentTags ?? Tags;
+            if (current is not null && current.ContainsKey(tagName) && current.ContainsKey(requiredTagName))
+            {
+                RemovedTags.Add(tagName);
+            }
+
             return Task.CompletedTask;
         }
 

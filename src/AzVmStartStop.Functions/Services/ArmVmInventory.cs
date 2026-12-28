@@ -127,14 +127,14 @@ public sealed class ArmVmInventory : IVmInventory
             return new VmAvailability(properties?.AvailabilityState?.ToString(), properties?.OccuredOn);
         }
 
-        public async Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
+        public async Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken)
         {
             // A VM PATCH (Microsoft.Compute/virtualMachines/write, part of Virtual Machine
             // Contributor) replaces the whole tag set, so send every other tag back unchanged,
             // conditional on the ETag from the read: a concurrent tag edit makes the update
             // fail (412) instead of being overwritten.
             var current = (await _vm.GetAsync(cancellationToken: cancellationToken)).Value.Data;
-            if (current.Tags is not { } tags || !tags.ContainsKey(tagName))
+            if (current.Tags is not { } tags || !tags.ContainsKey(tagName) || !tags.ContainsKey(requiredTagName))
             {
                 return;
             }

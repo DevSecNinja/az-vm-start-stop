@@ -158,7 +158,7 @@ guards:
   its existing `Virtual Machine Contributor` role, conditional on the ETag it
   just read, so a concurrent tag edit can't be overwritten. Every delete is
   logged; a failed delete is a warning, never fails the pass, and is retried on
-  the next pass. `DryRun` only logs it.
+  later passes while the VM stays stopped. `DryRun` only logs it.
 - It skips the idle stop until the VM has been `Available` in Resource Health
   for `AutoSchedule:PostStartGraceMinutes` (default 20), and fails safe with a
   warning when Resource Health can't be read.

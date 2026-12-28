@@ -90,7 +90,7 @@ cover that window:
   `stopped`, including right after its own idle deallocate. A VM started later then
   can't carry an old idle report. The update is conditional on the VM's ETag, so a
   concurrent tag edit makes it fail instead of being overwritten. Each delete is
-  logged; a failed delete is a warning and is retried on the next pass. It never
+  logged; a failed delete is a warning and is retried while the VM stays stopped. It never
   touches any other tag, or VMs without `AutoStopIdleMinutes`.
 
 The reporter should still clear `IdleSince` on shutdown and on boot (see below).

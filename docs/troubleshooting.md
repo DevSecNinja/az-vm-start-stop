@@ -115,7 +115,7 @@ traces
 - `Deallocating idle VM '<name>'.` → `VM '<name>' has stopped (deallocated) after
   being idle.`
 - `Cleared the IdleSince tag on VM '<name>' (<reason>).` or `Failed to clear the
-  IdleSince tag on VM '<name>' …; it will be retried on the next pass.`: the
+  IdleSince tag on VM '<name>' …; it is retried on later passes while the VM stays stopped.`: the
   function removed a stopped VM's stale idle report (decision 10).
 
 ## Common problems
@@ -143,7 +143,7 @@ should still clear `IdleSince` on shutdown and on boot, before it refreshes
 The function updates the VM's tags with a VM `PATCH`, which its
 `Virtual Machine Contributor` role allows, conditional on the VM's ETag. Check
 the exception: a precondition failure (412) or conflict means the VM changed or
-another operation was running (it is retried next pass); an authorization error
+another operation was running. It is retried only while the VM stays stopped, so if the VM has been started since, check that `IdleSince` is gone; an authorization error
 means the role assignment doesn't cover the VM.
 
 **A VM never starts/stops and never appears in the logs.**

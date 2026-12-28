@@ -58,11 +58,12 @@ public interface IVmScheduleTarget
     Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Removes one tag from the virtual machine, keeping all others. The update is
-    /// conditional on the VM not having changed since it was read; a concurrent
-    /// change makes it fail rather than overwrite the other tags.
+    /// Removes one tag from the virtual machine, keeping all others, but only when
+    /// the VM's current tags still include <paramref name="requiredTagName"/>. The
+    /// update is conditional on the VM not having changed since it was read; a
+    /// concurrent change makes it fail rather than overwrite the other tags.
     /// </summary>
-    Task RemoveTagAsync(string tagName, CancellationToken cancellationToken);
+    Task RemoveTagAsync(string tagName, string requiredTagName, CancellationToken cancellationToken);
 
     /// <summary>Starts (powers on) the virtual machine.</summary>
     Task StartAsync(CancellationToken cancellationToken);
