@@ -4,6 +4,8 @@ namespace AzVmStartStop.Functions.Services;
 /// Coordinates a single schedule pass: scans in-scope VMs and, based on their
 /// <see cref="TagNames.AutoStart"/> and <see cref="TagNames.AutoStop"/> tags,
 /// starts VMs that are due to start and deallocates VMs that are due to stop.
+/// VMs opted in via <see cref="TagNames.AutoStopIdleMinutes"/> are also
+/// deallocated once they have reported themselves idle for long enough.
 /// </summary>
 public interface IVmScheduleService
 {

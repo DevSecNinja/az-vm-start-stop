@@ -41,8 +41,16 @@ public sealed class AutoScheduleOptions
     public string[] SubscriptionIds { get; set; } = Array.Empty<string>();
 
     /// <summary>
-    /// When true, evaluates and logs which VMs would start but performs no
-    /// start operation. Useful for validating tags safely.
+    /// Maximum age, in minutes, of a VM's <see cref="TagNames.IdleHeartbeat"/>
+    /// for its idle report to be trusted. An older (or missing) heartbeat means
+    /// the reporter is not running, so no idle-based stop is taken.
+    /// </summary>
+    [Range(1, 1440)]
+    public int IdleHeartbeatMaxAgeMinutes { get; set; } = 15;
+
+    /// <summary>
+    /// When true, evaluates and logs which VMs would start or stop but performs
+    /// no start or deallocate operation. Useful for validating tags safely.
     /// </summary>
     public bool DryRun { get; set; }
 }

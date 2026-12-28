@@ -32,6 +32,11 @@ param scheduleWindowMinutes int = 5
 @description('When true, evaluate and log without starting/stopping any VM.')
 param dryRun bool = false
 
+@description('Maximum age (minutes) of a VM\'s IdleHeartbeat tag for an idle-based stop. Older or missing heartbeats block the stop.')
+@minValue(1)
+@maxValue(1440)
+param idleHeartbeatMaxAgeMinutes int = 15
+
 @description('Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.')
 param subscriptionIds array = []
 
@@ -218,6 +223,10 @@ var baseAppSettings = [
   {
     name: 'AutoSchedule__DryRun'
     value: string(dryRun)
+  }
+  {
+    name: 'AutoSchedule__IdleHeartbeatMaxAgeMinutes'
+    value: string(idleHeartbeatMaxAgeMinutes)
   }
 ]
 

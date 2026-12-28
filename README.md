@@ -28,6 +28,8 @@ just a single timer-triggered function using a managed identity.
    **stop** that are currently running are **deallocated** (stops billing, like the
    native auto-shutdown). Actions use the function's managed identity
    (`Virtual Machine Contributor`).
+5. VMs opted in with `AutoStopIdleMinutes` are also **deallocated once they report
+   themselves idle** for that long (see [Idle-based auto-stop](#idle-based-auto-stop)).
 
 ## Tag schema
 
@@ -37,8 +39,11 @@ just a single timer-triggered function using a managed identity.
 | `AutoStop`          | No\*     | 5-field cron. Presence enables auto-stop (deallocate).                                                                     | `0 19 * * 1-5`                                 |
 | `AutoStartTimeZone` | No       | IANA or Windows time zone id for `AutoStart`. Defaults to **`Europe/Amsterdam`** (configurable).                           | `Europe/Amsterdam` / `W. Europe Standard Time` |
 | `AutoStopTimeZone`  | No       | Time zone id for `AutoStop`. Defaults to **`Europe/Amsterdam`**.                                                           | `UTC`                                          |
+| `AutoStopIdleMinutes` | No\* | Positive integer. Opt-in for idle-based auto-stop: deallocate once the VM has reported itself idle for this many minutes. Set by the owner. | `60` |
+| `IdleSince` | No | ISO 8601 UTC timestamp of when the VM became idle. Written by the [idle reporter](#idle-based-auto-stop) on the VM; absent or empty while busy. | `2026-12-28T09:00:00Z` |
+| `IdleHeartbeat` | No | ISO 8601 UTC timestamp, refreshed by the idle reporter every ~5 minutes whether busy or idle. | `2026-12-28T09:55:00Z` |
 
-\* At least one of `AutoStart` / `AutoStop` must be present for a VM to participate.
+\* At least one of `AutoStart` / `AutoStop` / `AutoStopIdleMinutes` must be present for a VM to participate.
 
 Examples:
 
@@ -50,6 +55,41 @@ Examples:
 > The cron expression is the **timer inside each VM's tag** and uses standard 5-field
 > cron. The Function App's own polling cadence (`ScheduleExpression`) is a separate
 > 6-field NCRONTAB expression.
+
+## Idle-based auto-stop
+
+A VM can also be stopped because it is **idle**, not because a clock says so. The VM
+only _reports_ its idleness through tags on itself; the function keeps the only
+permission to deallocate.
+
+On each pass, a VM tagged `AutoStopIdleMinutes` is deallocated only when **all** of
+these hold:
+
+- the VM is running;
+- `IdleSince` parses and the VM has been idle for at least `AutoStopIdleMinutes`;
+- `IdleHeartbeat` parses and is at most `AutoSchedule__IdleHeartbeatMaxAgeMinutes`
+  (default 15) old, so the reporter is known to be alive.
+
+It fails safe: a missing, stale or unparseable heartbeat, an unparseable `IdleSince`
+or `AutoStopIdleMinutes`, or a timestamp more than 2 minutes in the future (clock-skew
+tolerance) means **no action** and a warning log. The idle stop works alongside
+`AutoStart`/`AutoStop`, but is not evaluated in a pass where a cron action is due for
+the VM, and `AutoSchedule__DryRun` applies to it too.
+
+**VM side.** The reporter lives in
+[DevSecNinja/docker](https://github.com/DevSecNinja/docker). It needs:
+
+- the VM's **system-assigned managed identity**, with the built-in **Tag Contributor**
+  role scoped to **that VM only**;
+- a `PATCH` to `<vmResourceId>/providers/Microsoft.Resources/tags/default?api-version=2021-04-01`
+  with an IMDS token: `operation: Merge` to set `IdleHeartbeat` (and `IdleSince` when it
+  becomes idle), and `operation: Delete` to clear `IdleSince` when it becomes busy;
+- to **clear `IdleSince` on boot** (its first run while busy). Otherwise a VM that is
+  started again still carries the old `IdleSince` and could be stopped as soon as its
+  first fresh heartbeat lands.
+
+Risk: a compromised VM can only edit its own tags, so at worst it can get itself
+stopped (or, via `AutoStart`, started). See [decision 9](docs/decisions.md).
 
 ## Configuration
 
@@ -64,6 +104,7 @@ hierarchy at runtime:
 | `AutoSchedule__ScheduleWindowMinutes`        | `5`                | First-run look-back window; keep aligned with the timer cadence.                                    |
 | `AutoSchedule__DryRun`                       | `false`            | When `true`, logs what would start/stop without acting.                                             |
 | `AutoSchedule__OperationTimeoutSeconds`      | `45`               | Max seconds a pass waits for a start/deallocate to complete before logging a warning and moving on. |
+| `AutoSchedule__IdleHeartbeatMaxAgeMinutes` | `15` | Max age of a VM's `IdleHeartbeat` for an idle-based stop. A missing or older heartbeat blocks the stop. |
 | `AutoSchedule__SubscriptionIds__0`, `__1`, … | _(empty)_          | Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.            |
 
 ## Project layout

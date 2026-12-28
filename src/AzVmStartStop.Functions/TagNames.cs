@@ -33,4 +33,25 @@ public static class TagNames
     /// invalid.
     /// </summary>
     public const string AutoStopTimeZone = "AutoStopTimeZone";
+
+    /// <summary>
+    /// Opt-in for idle-based auto-stop, set by the VM owner. The value is a
+    /// positive integer number of minutes the VM must have been idle (per
+    /// <see cref="IdleSince"/>) before it is deallocated, e.g. <c>60</c>.
+    /// </summary>
+    public const string AutoStopIdleMinutes = "AutoStopIdleMinutes";
+
+    /// <summary>
+    /// Written by the idle reporter on the VM: the ISO 8601 UTC timestamp at
+    /// which the VM became idle, e.g. <c>2026-12-28T09:00:00Z</c>. Absent or
+    /// empty while the VM is busy.
+    /// </summary>
+    public const string IdleSince = "IdleSince";
+
+    /// <summary>
+    /// Written by the idle reporter on the VM: an ISO 8601 UTC timestamp
+    /// refreshed every few minutes whether the VM is busy or idle. A missing or
+    /// stale heartbeat blocks any idle-based action.
+    /// </summary>
+    public const string IdleHeartbeat = "IdleHeartbeat";
 }

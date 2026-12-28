@@ -157,6 +157,145 @@ public sealed class VmScheduleServiceTests
         Assert.Equal(0, summary.Failed);
     }
 
+    // Idle tag values: "-61m" means 61 minutes before WindowEnd (the pass's "now");
+    // anything else is used verbatim. Heartbeat max age is the default 15 minutes.
+    private static Dictionary<string, string> IdleTags(string? threshold, string? idleSince, string? heartbeat)
+    {
+        var tags = new Dictionary<string, string>();
+        void Set(string key, string? value)
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            tags[key] = System.Text.RegularExpressions.Regex.IsMatch(value, @"^[+-]\d+m$")
+                ? WindowEnd.AddMinutes(int.Parse(value[..^1], System.Globalization.CultureInfo.InvariantCulture))
+                    .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
+                : value;
+        }
+
+        Set(TagNames.AutoStopIdleMinutes, threshold);
+        Set(TagNames.IdleSince, idleSince);
+        Set(TagNames.IdleHeartbeat, heartbeat);
+        return tags;
+    }
+
+    [Theory]
+    [InlineData("60", "-61m", "-2m")]
+    [InlineData("60", "-60m", "-15m")] // both boundaries are inclusive
+    [InlineData(" 60 ", "-120m", "+1m")] // small clock skew on the heartbeat is tolerated
+    public async Task RunAsync_IdleStop_DeallocatesRunningVmIdleLongEnough(string threshold, string idleSince, string heartbeat)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags(threshold, idleSince, heartbeat));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(1, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(1, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData("-59m")] // idle, but not yet for 60 minutes
+    [InlineData(null)] // busy: no IdleSince
+    [InlineData("")] // busy: IdleSince cleared
+    public async Task RunAsync_IdleStop_LeavesVmRunningWhenNotIdleLongEnough(string? idleSince)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", idleSince, "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData("60", "-120m", "-16m")] // stale heartbeat
+    [InlineData("60", "-120m", null)] // missing heartbeat
+    [InlineData("60", "-120m", "")] // empty heartbeat
+    [InlineData("60", "-120m", "+10m")] // heartbeat in the future
+    [InlineData("60", "+10m", "-2m")] // IdleSince in the future
+    [InlineData("60", "-120m", "not-a-date")] // garbage heartbeat
+    [InlineData("60", "yesterday", "-2m")] // garbage IdleSince
+    [InlineData("60", "12/27/2026 09:00:00", "-2m")] // not ISO 8601
+    [InlineData("soon", "-120m", "-2m")] // garbage opt-in
+    [InlineData("0", "-120m", "-2m")] // non-positive opt-in
+    [InlineData("-5", "-120m", "-2m")]
+    [InlineData("1.5", "-120m", "-2m")]
+    public async Task RunAsync_IdleStop_FailsSafeOnInvalidOrStaleTags(string threshold, string? idleSince, string? heartbeat)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags(threshold, idleSince, heartbeat));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(1, summary.Skipped);
+        Assert.Equal(0, summary.Failed);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData("-2m")] // idle tags look due
+    [InlineData("-600m")] // reporter stopped with the VM: stale, but not a warning
+    public async Task RunAsync_IdleStop_IgnoresVmThatIsNotRunning(string heartbeat)
+    {
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: IdleTags("60", "-120m", heartbeat));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_RequiresOptIn()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags(null, "-600m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(0, vm.DeallocateCount);
+        Assert.Equal(0, vm.PowerStateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_DryRun_CountsButDoesNotAct()
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"));
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory, dryRun: true).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(1, summary.Stopped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleStop_NotEvaluatedWhenAutoStartIsDue()
+    {
+        var tags = IdleTags("60", "-120m", "-2m");
+        tags[TagNames.AutoStart] = Due;
+        var vm = new FakeVm("vm", powerState: "deallocated", tags: tags);
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(1, summary.Started);
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(1, vm.StartCount);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
     private sealed class FakeCronEvaluator : ICronScheduleEvaluator
     {
         public bool IsDue(string cronExpression, string? timeZoneId, DateTimeOffset windowStartUtc, DateTimeOffset windowEndUtc)
@@ -251,7 +390,13 @@ public sealed class VmScheduleServiceTests
 
         public int DeallocateCount { get; private set; }
 
-        public Task<string?> GetPowerStateAsync(CancellationToken cancellationToken) => Task.FromResult(_powerState);
+        public int PowerStateCount { get; private set; }
+
+        public Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
+        {
+            PowerStateCount++;
+            return Task.FromResult(_powerState);
+        }
 
         public async Task StartAsync(CancellationToken cancellationToken)
         {
