@@ -12,6 +12,7 @@ public sealed class VmScheduleService : IVmScheduleService
     private readonly AutoScheduleOptions _options;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _heartbeatMaxAge;
+    private readonly TimeSpan _postStartGrace;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<VmScheduleService> _logger;
 
@@ -35,6 +36,7 @@ public sealed class VmScheduleService : IVmScheduleService
         _options = options.Value;
         _operationTimeout = TimeSpan.FromSeconds(_options.OperationTimeoutSeconds);
         _heartbeatMaxAge = TimeSpan.FromMinutes(_options.IdleHeartbeatMaxAgeMinutes);
+        _postStartGrace = TimeSpan.FromMinutes(_options.PostStartGraceMinutes);
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -300,8 +302,7 @@ public sealed class VmScheduleService : IVmScheduleService
 
         try
         {
-            var status = await vm.GetInstanceStatusAsync(cancellationToken);
-            var powerState = status.PowerState;
+            var powerState = await vm.GetPowerStateAsync(cancellationToken);
 
             // A stopped VM's reporter can't refresh its heartbeat or clear IdleSince,
             // so stale or odd tags are expected there and are not worth a warning.
@@ -326,10 +327,11 @@ public sealed class VmScheduleService : IVmScheduleService
             // the reporter may have cleared IdleSince in the meantime.
             var currentTags = await vm.GetCurrentTagsAsync(cancellationToken)
                 ?? new Dictionary<string, string>();
+            var availability = await TryGetAvailabilityAsync(vm, cancellationToken);
             var evaluation = IdleStopEvaluator.Evaluate(
-                currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge, status.LastOperationUtc);
+                currentTags, _timeProvider.GetUtcNow(), _heartbeatMaxAge, availability, _postStartGrace);
 
-            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState, status.LastOperationUtc);
+            LogIdleDecision(name, currentTags, evaluation, evaluation.Decision.ToString(), powerState, availability);
 
             if (evaluation.Decision != IdleStopDecision.Stop)
             {
@@ -368,7 +370,7 @@ public sealed class VmScheduleService : IVmScheduleService
         IdleStopEvaluation? evaluation,
         string decision,
         string? powerState,
-        DateTimeOffset? lastOperationUtc = null)
+        VmAvailability? availability = null)
     {
         tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var threshold);
         tags.TryGetValue(TagNames.IdleSince, out var idleSince);
@@ -379,7 +381,7 @@ public sealed class VmScheduleService : IVmScheduleService
             level,
             "Evaluated idle auto-stop for VM '{VmName}': AutoStopIdleMinutes='{AutoStopIdleMinutes}', " +
             "IdleSince='{IdleSince}', IdleHeartbeat='{IdleHeartbeat}', power state '{PowerState}', " +
-            "last operation at {LastOperationUtc}; " +
+            "health '{AvailabilityState}' since {AvailableSinceUtc} (grace {PostStartGraceMinutes} min); " +
             "idle for {IdleMinutes} min, heartbeat age {HeartbeatAgeMinutes} min (max {HeartbeatMaxAgeMinutes}) " +
             "=> IdleDecision={IdleDecision}.",
             name,
@@ -387,11 +389,34 @@ public sealed class VmScheduleService : IVmScheduleService
             string.IsNullOrEmpty(idleSince) ? "(absent)" : idleSince,
             string.IsNullOrEmpty(heartbeat) ? "(absent)" : heartbeat,
             powerState ?? "unknown",
-            lastOperationUtc?.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture) ?? "n/a",
+            availability?.State ?? "n/a",
+            availability?.Since?.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture) ?? "n/a",
+            _options.PostStartGraceMinutes,
             FormatMinutes(evaluation?.IdleDuration),
             FormatMinutes(evaluation?.HeartbeatAge),
             _options.IdleHeartbeatMaxAgeMinutes,
             decision);
+    }
+
+    /// <summary>
+    /// Reads the VM's Resource Health status, or <c>null</c> (fail safe: no idle stop)
+    /// when it can't be read.
+    /// </summary>
+    private async Task<VmAvailability?> TryGetAvailabilityAsync(IVmScheduleTarget vm, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await vm.GetAvailabilityAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read Resource Health for VM '{VmName}'.", vm.Name);
+            return null;
+        }
     }
 
     /// <summary>

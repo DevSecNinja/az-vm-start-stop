@@ -37,6 +37,11 @@ param dryRun bool = false
 @maxValue(1440)
 param idleHeartbeatMaxAgeMinutes int = 15
 
+@description('Minutes after a VM becomes available (start, restart or reboot, per Resource Health) during which it is never idle-stopped. 0 disables it.')
+@minValue(0)
+@maxValue(1440)
+param postStartGraceMinutes int = 20
+
 @description('Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.')
 param subscriptionIds array = []
 
@@ -227,6 +232,10 @@ var baseAppSettings = [
   {
     name: 'AutoSchedule__IdleHeartbeatMaxAgeMinutes'
     value: string(idleHeartbeatMaxAgeMinutes)
+  }
+  {
+    name: 'AutoSchedule__PostStartGraceMinutes'
+    value: string(postStartGraceMinutes)
   }
 ]
 

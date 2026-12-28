@@ -49,6 +49,15 @@ public sealed class AutoScheduleOptions
     public int IdleHeartbeatMaxAgeMinutes { get; set; } = 15;
 
     /// <summary>
+    /// Minutes after a VM becomes available (started, restarted or rebooted, per
+    /// Resource Health) during which it is never idle-stopped. Covers the window
+    /// before the VM's reporter has cleared the previous boot's
+    /// <see cref="TagNames.IdleSince"/>. <c>0</c> disables the grace period.
+    /// </summary>
+    [Range(0, 1440)]
+    public int PostStartGraceMinutes { get; set; } = 20;
+
+    /// <summary>
     /// When true, evaluates and logs which VMs would start or stop but performs
     /// no start or deallocate operation. Useful for validating tags safely.
     /// </summary>

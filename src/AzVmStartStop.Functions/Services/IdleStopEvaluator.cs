@@ -27,16 +27,22 @@ public enum IdleStopDecision
     NotIdle,
 
     /// <summary>
-    /// The time of the VM's last control-plane operation could not be read, so
-    /// a start after the last heartbeat can't be ruled out.
+    /// The VM's Resource Health could not be read, so a recent start or reboot
+    /// can't be ruled out.
     /// </summary>
-    LastOperationUnknown,
+    HealthUnknown,
 
     /// <summary>
-    /// A control-plane operation (such as a start or restart) completed after
-    /// the last heartbeat, so the idle report predates it and can't be trusted.
+    /// Resource Health doesn't report the VM as <c>Available</c> (for example
+    /// while it is still starting or rebooting).
     /// </summary>
-    StartedAfterHeartbeat,
+    NotAvailable,
+
+    /// <summary>
+    /// The VM became available (started, restarted or rebooted) less than the
+    /// post-start grace period ago, so its idle report may predate that boot.
+    /// </summary>
+    PostStartGrace,
 
     /// <summary>The VM is idle, but not yet for the opted-in number of minutes.</summary>
     NotYetDue,
@@ -62,7 +68,7 @@ public sealed record IdleStopEvaluation(
         IdleStopDecision.HeartbeatInvalid or
         IdleStopDecision.HeartbeatStale or
         IdleStopDecision.IdleSinceInvalid or
-        IdleStopDecision.LastOperationUnknown;
+        IdleStopDecision.HealthUnknown;
 }
 
 /// <summary>
@@ -80,14 +86,6 @@ public static class IdleStopEvaluator
     /// </summary>
     public static readonly TimeSpan ClockSkewTolerance = TimeSpan.FromMinutes(2);
 
-    /// <summary>
-    /// How long after a heartbeat the VM's last control-plane operation may
-    /// complete and still be attributed to the reporter's own tag write. A tag
-    /// write is itself a VM update, so it moves that time to just after the
-    /// heartbeat. A deallocate followed by a start takes longer than this.
-    /// </summary>
-    public static readonly TimeSpan HeartbeatWriteTolerance = TimeSpan.FromSeconds(90);
-
     private static readonly string[] TimestampFormats =
     {
         "yyyy-MM-dd'T'HH:mm:ssK",
@@ -96,15 +94,16 @@ public static class IdleStopEvaluator
 
     /// <summary>
     /// Evaluates a VM's idle tags at <paramref name="nowUtc"/>.
-    /// <paramref name="lastOperationUtc"/> is when the VM's last control-plane
-    /// operation (start, restart, update, tag write) completed, or <c>null</c>
-    /// when unknown.
+    /// <paramref name="availability"/> is the VM's current Resource Health
+    /// status, or <c>null</c> when it couldn't be read. Its timestamps come from
+    /// Azure, so the post-start grace doesn't depend on the guest's clock.
     /// </summary>
     public static IdleStopEvaluation Evaluate(
         IReadOnlyDictionary<string, string> tags,
         DateTimeOffset nowUtc,
         TimeSpan heartbeatMaxAge,
-        DateTimeOffset? lastOperationUtc)
+        VmAvailability? availability,
+        TimeSpan postStartGrace)
     {
         if (!tags.TryGetValue(TagNames.AutoStopIdleMinutes, out var thresholdRaw))
         {
@@ -145,17 +144,21 @@ public static class IdleStopEvaluator
             return new(IdleStopDecision.IdleSinceInvalid, threshold, null, heartbeatAge);
         }
 
-        // After a start or restart the tags still hold the previous boot's IdleSince
+        // After a start or reboot the tags still hold the previous boot's IdleSince
         // and a heartbeat that can still look fresh, until the reporter's first run.
-        if (lastOperationUtc is not { } lastOperation)
+        if (availability is not { Since: { } availableSince })
         {
-            return new(IdleStopDecision.LastOperationUnknown, threshold, idleDuration, heartbeatAge);
+            return new(IdleStopDecision.HealthUnknown, threshold, idleDuration, heartbeatAge);
         }
 
-        var heartbeatAt = nowUtc - heartbeatAge;
-        if (lastOperation > heartbeatAt + HeartbeatWriteTolerance)
+        if (!availability.IsAvailable)
         {
-            return new(IdleStopDecision.StartedAfterHeartbeat, threshold, idleDuration, heartbeatAge);
+            return new(IdleStopDecision.NotAvailable, threshold, idleDuration, heartbeatAge);
+        }
+
+        if (nowUtc - availableSince < postStartGrace)
+        {
+            return new(IdleStopDecision.PostStartGrace, threshold, idleDuration, heartbeatAge);
         }
 
         var decision = idleDuration >= TimeSpan.FromMinutes(threshold)

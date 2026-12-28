@@ -80,19 +80,20 @@ the VM, and `AutoSchedule__DryRun` applies to it too.
 and a heartbeat that can still look fresh until the reporter's first run. Two guards
 cover that window:
 
-- The function skips the VM when its last control-plane operation (the time on the
-  instance view's `ProvisioningState/succeeded` status, which every start or restart
-  moves) completed more than 90 seconds after `IdleHeartbeat`. The reporter's own tag
-  write lands within that margin. If that time can't be read, nothing happens and a
-  warning is logged.
+- **Post-start grace.** The function skips the VM unless
+  [Resource Health](https://learn.microsoft.com/azure/service-health/resource-health-overview)
+  has reported it `Available` for at least `AutoSchedule__PostStartGraceMinutes`
+  (default 20). A start, restart or reboot from inside the guest resets that time,
+  and it comes from Azure, so the guest's clock doesn't matter. If Resource Health
+  can't be read, nothing happens and a warning is logged.
 - The function **deletes `IdleSince`** from an opted-in VM it sees `deallocated` or
   `stopped`, including right after its own idle deallocate. A VM started later then
-  can't carry an old idle report. Each delete is logged; a failed delete is a warning
-  and is retried on the next pass. It never touches any other tag, or VMs without
-  `AutoStopIdleMinutes`.
+  can't carry an old idle report. The update is conditional on the VM's ETag, so a
+  concurrent tag edit makes it fail instead of being overwritten. Each delete is
+  logged; a failed delete is a warning and is retried on the next pass. It never
+  touches any other tag, or VMs without `AutoStopIdleMinutes`.
 
-A reboot from inside the guest never shows up in Azure as a stop, so the reporter
-must also clear `IdleSince` on shutdown.
+The reporter should still clear `IdleSince` on shutdown and on boot (see below).
 
 **VM side.** The reporter lives in
 [DevSecNinja/docker](https://github.com/DevSecNinja/docker). It needs:
@@ -116,15 +117,16 @@ Set via app settings (Bicep parameters below wire these up automatically). Azure
 app-setting names use `__` (double underscore), which .NET maps to the `:` config
 hierarchy at runtime:
 
-| Setting                                      | Default            | Description                                                                                             |
-| -------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `ScheduleExpression`                         | `0 */5 * * * *`    | Timer cadence (6-field NCRONTAB).                                                                       |
-| `AutoSchedule__DefaultTimeZone`              | `Europe/Amsterdam` | TZ used when a VM has no per-action time zone tag.                                                      |
-| `AutoSchedule__ScheduleWindowMinutes`        | `5`                | First-run look-back window; keep aligned with the timer cadence.                                        |
-| `AutoSchedule__DryRun`                       | `false`            | When `true`, logs what would start/stop without acting.                                                 |
-| `AutoSchedule__OperationTimeoutSeconds`      | `45`               | Max seconds a pass waits for a start/deallocate to complete before logging a warning and moving on.     |
-| `AutoSchedule__IdleHeartbeatMaxAgeMinutes`   | `15`               | Max age of a VM's `IdleHeartbeat` for an idle-based stop. A missing or older heartbeat blocks the stop. |
-| `AutoSchedule__SubscriptionIds__0`, `__1`, … | _(empty)_          | Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.                |
+| Setting                                      | Default            | Description                                                                                                                                        |
+| -------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ScheduleExpression`                         | `0 */5 * * * *`    | Timer cadence (6-field NCRONTAB).                                                                                                                  |
+| `AutoSchedule__DefaultTimeZone`              | `Europe/Amsterdam` | TZ used when a VM has no per-action time zone tag.                                                                                                 |
+| `AutoSchedule__ScheduleWindowMinutes`        | `5`                | First-run look-back window; keep aligned with the timer cadence.                                                                                   |
+| `AutoSchedule__DryRun`                       | `false`            | When `true`, logs what would start/stop without acting.                                                                                            |
+| `AutoSchedule__OperationTimeoutSeconds`      | `45`               | Max seconds a pass waits for a start/deallocate to complete before logging a warning and moving on.                                                |
+| `AutoSchedule__IdleHeartbeatMaxAgeMinutes`   | `15`               | Max age of a VM's `IdleHeartbeat` for an idle-based stop. A missing or older heartbeat blocks the stop.                                            |
+| `AutoSchedule__PostStartGraceMinutes`        | `20`               | Minutes after a VM becomes available (start, restart or guest reboot, per Resource Health) during which it is never idle-stopped. `0` disables it. |
+| `AutoSchedule__SubscriptionIds__0`, `__1`, … | _(empty)_          | Optional subscription ids to scan. Empty = all subscriptions accessible to the identity.                                                           |
 
 ## Project layout
 

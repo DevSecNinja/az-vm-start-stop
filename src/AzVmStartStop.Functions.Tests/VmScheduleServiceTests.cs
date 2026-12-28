@@ -309,18 +309,18 @@ public sealed class VmScheduleServiceTests
         Assert.Empty(vm.RemovedTags);
     }
 
-    // lastOperation is minutes relative to WindowEnd; the reporter's own tag write
-    // lands just after its heartbeat, a start or restart later than that.
+    // availableSince is minutes relative to WindowEnd (Azure clock); the default
+    // post-start grace is 20 minutes.
     [Theory]
-    [InlineData("-10m", -5.0, false)] // started 5 min after the last heartbeat
-    [InlineData("-3m", -1.0, false)] // 2 min after: beyond the 90 s write tolerance
-    [InlineData("-2m", -1.0, true)] // 60 s after: the heartbeat's own tag write
-    [InlineData("-2m", -30.0, true)] // last operation long before the heartbeat
-    public async Task RunAsync_IdleStop_SkipsWhenVmStartedAfterHeartbeat(string heartbeat, double lastOperationMinutes, bool expectStop)
+    [InlineData("-2m", -19.0, false)] // started 19 min ago: still in the grace period
+    [InlineData("-2m", -20.0, true)] // grace period over
+    [InlineData("+1m", -5.0, false)] // guest clock fast: grace still applies (Azure clock)
+    [InlineData("-4m", -600.0, true)] // guest clock slow: no false "recent start"
+    public async Task RunAsync_IdleStop_SkipsDuringPostStartGrace(string heartbeat, double availableSinceMinutes, bool expectStop)
     {
         var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", heartbeat))
         {
-            LastOperationUtc = WindowEnd.AddMinutes(lastOperationMinutes),
+            Availability = new("Available", WindowEnd.AddMinutes(availableSinceMinutes)),
         };
         var inventory = new FakeInventory(new FakeSubscription("sub", vm));
 
@@ -331,12 +331,33 @@ public sealed class VmScheduleServiceTests
         Assert.Equal(expectStop ? 1 : 0, vm.DeallocateCount);
     }
 
-    [Fact]
-    public async Task RunAsync_IdleStop_FailsSafeWhenLastOperationTimeUnknown()
+    [Theory]
+    [InlineData("Unavailable")] // e.g. still starting or rebooting
+    [InlineData("Degraded")]
+    [InlineData("Unknown")]
+    public async Task RunAsync_IdleStop_SkipsWhenResourceHealthIsNotAvailable(string state)
     {
         var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
         {
-            LastOperationUtc = null,
+            Availability = new(state, WindowEnd.AddDays(-1)),
+        };
+        var inventory = new FakeInventory(new FakeSubscription("sub", vm));
+
+        var summary = await CreateService(inventory).RunAsync(WindowStart, WindowEnd, CancellationToken.None);
+
+        Assert.Equal(0, summary.Stopped);
+        Assert.Equal(0, vm.DeallocateCount);
+    }
+
+    [Theory]
+    [InlineData(false)] // no timestamp
+    [InlineData(true)] // lookup throws
+    public async Task RunAsync_IdleStop_FailsSafeWhenResourceHealthUnknown(bool throwOnHealth)
+    {
+        var vm = new FakeVm("vm", powerState: "running", tags: IdleTags("60", "-120m", "-2m"))
+        {
+            Availability = new("Available", null),
+            ThrowOnHealth = throwOnHealth,
         };
         var inventory = new FakeInventory(new FakeSubscription("sub", vm));
 
@@ -344,6 +365,7 @@ public sealed class VmScheduleServiceTests
 
         Assert.Equal(0, summary.Stopped);
         Assert.Equal(1, summary.Skipped);
+        Assert.Equal(0, summary.Failed);
         Assert.Equal(0, vm.DeallocateCount);
     }
 
@@ -550,8 +572,10 @@ public sealed class VmScheduleServiceTests
 
         public int PowerStateCount { get; private set; }
 
-        /// <summary>When the last control-plane operation completed; long ago by default.</summary>
-        public DateTimeOffset? LastOperationUtc { get; set; } = WindowEnd.AddDays(-1);
+        /// <summary>Resource Health status; available for a long time by default.</summary>
+        public VmAvailability Availability { get; set; } = new("Available", WindowEnd.AddDays(-1));
+
+        public bool ThrowOnHealth { get; set; }
 
         public bool ThrowOnRemoveTag { get; set; }
 
@@ -563,11 +587,10 @@ public sealed class VmScheduleServiceTests
             return Task.FromResult(_powerState);
         }
 
-        public Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken)
-        {
-            PowerStateCount++;
-            return Task.FromResult(new VmInstanceStatus(_powerState, LastOperationUtc));
-        }
+        public Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken) =>
+            ThrowOnHealth
+                ? throw new InvalidOperationException("Simulated Resource Health failure.")
+                : Task.FromResult(Availability);
 
         public Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
         {

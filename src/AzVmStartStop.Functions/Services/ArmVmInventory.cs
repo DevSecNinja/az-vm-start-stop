@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Azure.ResourceManager;
 using Azure.ResourceManager.Compute;
 using Azure.ResourceManager.Compute.Models;
+using Azure.ResourceManager.ResourceHealth;
 using Azure.ResourceManager.Resources;
 using AzVmStartStop.Functions.Options;
 using Microsoft.Extensions.Logging;
@@ -41,7 +42,7 @@ public sealed class ArmVmInventory : IVmInventory
 
             await foreach (var subscription in _armClient.GetSubscriptions().GetAllAsync(cancellationToken))
             {
-                yield return new ArmVmSubscriptionScope(subscription);
+                yield return new ArmVmSubscriptionScope(_armClient, subscription);
             }
 
             yield break;
@@ -55,15 +56,20 @@ public sealed class ArmVmInventory : IVmInventory
         foreach (var subscriptionId in _options.SubscriptionIds)
         {
             var id = SubscriptionResource.CreateResourceIdentifier(subscriptionId.Trim());
-            yield return new ArmVmSubscriptionScope(_armClient.GetSubscriptionResource(id));
+            yield return new ArmVmSubscriptionScope(_armClient, _armClient.GetSubscriptionResource(id));
         }
     }
 
     private sealed class ArmVmSubscriptionScope : IVmSubscriptionScope
     {
+        private readonly ArmClient _armClient;
         private readonly SubscriptionResource _subscription;
 
-        public ArmVmSubscriptionScope(SubscriptionResource subscription) => _subscription = subscription;
+        public ArmVmSubscriptionScope(ArmClient armClient, SubscriptionResource subscription)
+        {
+            _armClient = armClient;
+            _subscription = subscription;
+        }
 
         public string SubscriptionId =>
             _subscription.Id?.SubscriptionId ?? _subscription.Id?.ToString() ?? "(unknown)";
@@ -73,16 +79,21 @@ public sealed class ArmVmInventory : IVmInventory
         {
             await foreach (var vm in _subscription.GetVirtualMachinesAsync(cancellationToken: cancellationToken))
             {
-                yield return new ArmVmScheduleTarget(vm);
+                yield return new ArmVmScheduleTarget(_armClient, vm);
             }
         }
     }
 
     private sealed class ArmVmScheduleTarget : IVmScheduleTarget
     {
+        private readonly ArmClient _armClient;
         private readonly VirtualMachineResource _vm;
 
-        public ArmVmScheduleTarget(VirtualMachineResource vm) => _vm = vm;
+        public ArmVmScheduleTarget(ArmClient armClient, VirtualMachineResource vm)
+        {
+            _armClient = armClient;
+            _vm = vm;
+        }
 
         public string Name => _vm.Id.Name;
 
@@ -101,27 +112,37 @@ public sealed class ArmVmInventory : IVmInventory
             return current.Value.Data.Tags is { } tags ? new Dictionary<string, string>(tags) : null;
         }
 
-        public async Task<string?> GetPowerStateAsync(CancellationToken cancellationToken) =>
-            (await GetInstanceStatusAsync(cancellationToken)).PowerState;
-
-        public async Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken)
+        public async Task<string?> GetPowerStateAsync(CancellationToken cancellationToken)
         {
             var instanceView = await _vm.InstanceViewAsync(cancellationToken);
-            var statuses = instanceView.Value.Statuses;
-            var lastOperation = statuses
-                .FirstOrDefault(s => string.Equals(s.Code, "ProvisioningState/succeeded", StringComparison.OrdinalIgnoreCase))
-                ?.Time;
-            return new VmInstanceStatus(VmPowerState.FromStatusCodes(statuses.Select(s => s.Code)), lastOperation);
+            return VmPowerState.FromStatusCodes(instanceView.Value.Statuses.Select(s => s.Code));
+        }
+
+        public async Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken)
+        {
+            // Microsoft.ResourceHealth/availabilityStatuses/read is part of Virtual Machine Contributor.
+            var status = await _armClient.GetAvailabilityStatusAsync(
+                _vm.Id, filter: null, expand: null, cancellationToken);
+            var properties = status.Value.Properties;
+            return new VmAvailability(properties?.AvailabilityState?.ToString(), properties?.OccuredOn);
         }
 
         public async Task RemoveTagAsync(string tagName, CancellationToken cancellationToken)
         {
             // A VM PATCH (Microsoft.Compute/virtualMachines/write, part of Virtual Machine
-            // Contributor) replaces the whole tag set, so send every other tag back unchanged.
-            var current = await _vm.GetAsync(cancellationToken: cancellationToken);
-            if (current.Value.Data.Tags is not { } tags || !tags.ContainsKey(tagName))
+            // Contributor) replaces the whole tag set, so send every other tag back unchanged,
+            // conditional on the ETag from the read: a concurrent tag edit makes the update
+            // fail (412) instead of being overwritten.
+            var current = (await _vm.GetAsync(cancellationToken: cancellationToken)).Value.Data;
+            if (current.Tags is not { } tags || !tags.ContainsKey(tagName))
             {
                 return;
+            }
+
+            if (string.IsNullOrEmpty(current.ETag))
+            {
+                throw new InvalidOperationException(
+                    $"VM '{Name}' returned no ETag, so its tags can't be updated safely.");
             }
 
             var patch = new VirtualMachinePatch();
@@ -130,7 +151,12 @@ public sealed class ArmVmInventory : IVmInventory
                 patch.Tags[tag.Key] = tag.Value;
             }
 
-            await _vm.UpdateAsync(Azure.WaitUntil.Completed, patch, cancellationToken: cancellationToken);
+            await _vm.UpdateAsync(
+                Azure.WaitUntil.Completed,
+                patch,
+                ifMatch: new Azure.ETag(current.ETag).ToString("H"),
+                ifNoneMatch: null,
+                cancellationToken);
         }
 
         public Task StartAsync(CancellationToken cancellationToken) =>

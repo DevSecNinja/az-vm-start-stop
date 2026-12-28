@@ -51,12 +51,17 @@ public interface IVmScheduleTarget
     Task<string?> GetPowerStateAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reads the instance view: the power state plus when the VM's last
-    /// control-plane operation (start, restart, update, tag write) completed.
+    /// Reads the VM's current Resource Health availability status. Unlike the
+    /// instance view, its timestamp only moves when availability changes (a
+    /// start, restart or guest reboot), not on tag writes or extension updates.
     /// </summary>
-    Task<VmInstanceStatus> GetInstanceStatusAsync(CancellationToken cancellationToken);
+    Task<VmAvailability> GetAvailabilityAsync(CancellationToken cancellationToken);
 
-    /// <summary>Removes one tag from the virtual machine, keeping all others.</summary>
+    /// <summary>
+    /// Removes one tag from the virtual machine, keeping all others. The update is
+    /// conditional on the VM not having changed since it was read; a concurrent
+    /// change makes it fail rather than overwrite the other tags.
+    /// </summary>
     Task RemoveTagAsync(string tagName, CancellationToken cancellationToken);
 
     /// <summary>Starts (powers on) the virtual machine.</summary>
@@ -66,10 +71,10 @@ public interface IVmScheduleTarget
     Task DeallocateAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>A VM's instance-view status.</summary>
-/// <param name="PowerState">The normalized (lower-case) power state, or <c>null</c> when unknown.</param>
-/// <param name="LastOperationUtc">
-/// When the last control-plane operation completed (the time on the
-/// <c>ProvisioningState/succeeded</c> status), or <c>null</c> when unknown.
-/// </param>
-public sealed record VmInstanceStatus(string? PowerState, DateTimeOffset? LastOperationUtc);
+/// <summary>A VM's Resource Health availability status.</summary>
+/// <param name="State">The availability state, e.g. <c>Available</c>, <c>Unavailable</c>, <c>Degraded</c>, <c>Unknown</c>.</param>
+/// <param name="Since">When the VM entered that state (Azure clock), or <c>null</c> when unknown.</param>
+public sealed record VmAvailability(string? State, DateTimeOffset? Since)
+{
+    public bool IsAvailable => string.Equals(State, "Available", StringComparison.OrdinalIgnoreCase);
+}
