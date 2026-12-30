@@ -194,10 +194,11 @@ Push to `main` (or run the workflow manually) to build, test, and deploy.
 ## When the CI deploy fails
 
 The deploy job publishes the package, deploys the Bicep (which sets the Flex
-runtime version) and then uploads the package. If it fails after the Bicep
-step, the app can be left on a runtime that its package doesn't target, for
-example the .NET 10 runtime with the previous .NET 8 package, and the timer
-stops running.
+runtime version) and then uploads the package. If it fails in the Bicep step
+or after it, the app can be left on a runtime that its package doesn't
+target, for example the .NET 10 runtime with the previous .NET 8 package, and
+the timer stops running. Azure can apply the runtime change even when another
+Bicep resource fails, so treat a failed Bicep step the same way.
 
 - Re-run the failed **Deploy** job if its run is still the latest on `main`.
   A re-run deploys the run's original commit, so don't re-run one that a newer
@@ -206,6 +207,12 @@ stops running.
   together with any later change that depends on it (for example, a
   Microsoft.Extensions 11 update needs .NET 10). The next `main` build then
   deploys the previous runtime and a package that matches it.
+
+A green deploy doesn't prove that the new worker runs. After a deploy that
+changes the runtime, wait for the next timer pass and check Application
+Insights for a `Schedule pass complete` trace logged after the upload, with a
+`BuildSha` that matches the deployed commit (see
+[Troubleshooting](troubleshooting.md#key-queries)).
 
 ## Manual deploy (Azure CLI)
 
