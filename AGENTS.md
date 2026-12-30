@@ -7,7 +7,7 @@ conventions and gotchas an agent needs to make correct, low-risk changes.
 ## What this is
 
 Tag-driven auto-start/auto-stop for Azure VMs: a single **timer-triggered Azure
-Function** (C# / **.NET 8 isolated worker**) that scans VMs, reads `AutoStart` /
+Function** (C# / **.NET 10 isolated worker**) that scans VMs, reads `AutoStart` /
 `AutoStop` cron tags, and starts or deallocates the ones due. Infrastructure is
 **Bicep** (resource-group scoped). Deploy is via **GitHub OIDC** (no stored
 secrets); the function runs as a **user-assigned managed identity**. See
@@ -33,7 +33,7 @@ docs/                                # architecture, decisions, troubleshooting,
 
 ## Build, test, lint
 
-Use the local .NET 8 SDK. From the repo root:
+Use the local .NET 10 SDK. From the repo root:
 
 ```bash
 dotnet build -c Release
@@ -67,7 +67,7 @@ with `mise exec -- lefthook install` (the devcontainer does this automatically).
   or SHA digests) and keep them **Renovate-managed**. New non-native pins get a
   `# renovate: datasource=X depName=Y` comment matched by the shared custom
   managers in `DevSecNinja/.github`; tool versions live in `.mise.toml`. Do not
-  introduce floating versions (e.g. `8.0.x`).
+  introduce floating versions (e.g. `10.0.x`).
 - **CI parity:** any check added to the lint workflow should also exist as a
   lefthook hook, and vice versa.
 - **Azure in CI:** prefer the **Azure CLI** over `azure/*` actions (avoids the
@@ -89,8 +89,9 @@ with `mise exec -- lefthook install` (the devcontainer does this automatically).
   function enumerates **every** subscription the identity can access (the role is
   usually assigned at management-group scope). Don't revert to a single-subscription
   scan. (decision #1)
-- **.NET stays on 8.x (LTS).** The app targets `net8.0`; Renovate constrains the CI
-  SDK (`dotnet-sdk`) to `<9.0.0`. Don't bump the target framework or SDK to 9/10.
+- **.NET stays on 10.x (LTS).** The app targets `net10.0`; Renovate constrains the CI
+  SDK (`dotnet-sdk`) to `<11.0.0`. Don't bump the target framework or SDK to 11 (STS);
+  move to the next LTS on purpose. (decision #11)
 - **No VNet / private networking (by design).** Public networking is intentional
   for this lean deployment; the related checkov findings are documented
   `//checkov:skip` suppressions in `infra/main.bicep`. (decision #8)

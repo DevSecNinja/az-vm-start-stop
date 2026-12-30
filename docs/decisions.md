@@ -81,7 +81,7 @@ is preserved — still no stored secrets.
 
 ## 7. Devcontainer includes the full toolchain
 
-**Decision.** The devcontainer adds features for the **.NET 8 SDK**, **Azure
+**Decision.** The devcontainer adds features for the **.NET 10 SDK**, **Azure
 CLI** and **Azure Functions Core Tools**, plus C#/Functions/Bicep extensions.
 
 **Why.** The base dotfiles image ships general tooling but not this service's
@@ -192,3 +192,13 @@ and start completed within one pass might not register, and neither guard would
 see it. A deallocate or stop shuts the guest down gracefully, so the reporter
 clearing `IdleSince` on shutdown closes that gap for normal stops. It should
 also clear it on boot, before refreshing `IdleHeartbeat`.
+
+## 11. Target .NET 10 (LTS)
+
+**Decision.** The function targets `net10.0` and runs on Flex Consumption as
+`dotnet-isolated` 10.0. CI pins a .NET 10 SDK, and Renovate keeps it below 11.0.
+
+**Why.** .NET 8 and Azure Functions support for it ended on 2026-11-10, and
+Microsoft.Extensions 11.x packages no longer support `net8.0`. .NET 10 is the
+current LTS, supported until November 2028. Odd-numbered (STS) releases are
+skipped: move to the next LTS on purpose.

@@ -3,7 +3,7 @@
   "image": "ghcr.io/devsecninja/dotfiles-devcontainer:v0.6.0@sha256:238aec66927da1d67f7f7225123c1d207f7c01c93d451fab7189c94d53453940",
   "features": {
     "ghcr.io/devcontainers/features/dotnet:2": {
-      "version": "8.0"
+      "version": "10.0"
     },
     "ghcr.io/devcontainers/features/azure-cli:1": {}
   },
