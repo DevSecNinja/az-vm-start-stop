@@ -1,5 +1,5 @@
 lockfile_version: '4'
-generated_at: '2026-12-30T19:07:19.969684+00:00'
+generated_at: '2026-12-30T19:33:04.764754+00:00'
 apm_version: 1.0.2
 manifest_targets:
 - copilot
@@ -13,6 +13,7 @@ dependencies:
   version: 1.0.0
   virtual_path: .apm/instructions/devsecninja-conventions.instructions.md
   is_virtual: true
+  package_type: apm_package
   deployed_files:
   - .github/instructions/devsecninja-conventions.instructions.md
   deployed_file_hashes:
@@ -27,6 +28,7 @@ dependencies:
   version: 1.0.0
   virtual_path: .apm/instructions/untrusted-repositories.instructions.md
   is_virtual: true
+  package_type: apm_package
   deployed_files:
   - .github/instructions/untrusted-repositories.instructions.md
   deployed_file_hashes:
@@ -37,10 +39,11 @@ dependencies:
   name: ai-toolkit-writing-style
   host: github.com
   resolved_commit: f781f0b0aae7336aaa570dac5ab92380f3c8d987
-  resolved_ref: v0.13.1
+  resolved_ref: f781f0b0aae7336aaa570dac5ab92380f3c8d987
   version: 1.0.0
   virtual_path: .apm/instructions/writing-style.instructions.md
   is_virtual: true
+  package_type: apm_package
   deployed_files:
   - .github/instructions/writing-style.instructions.md
   deployed_file_hashes:
@@ -51,7 +54,7 @@ dependencies:
   name: renovate-triage-and-merge
   host: github.com
   resolved_commit: f781f0b0aae7336aaa570dac5ab92380f3c8d987
-  resolved_ref: v0.13.1
+  resolved_ref: f781f0b0aae7336aaa570dac5ab92380f3c8d987
   version: unknown
   virtual_path: .apm/skills/renovate-triage-and-merge
   is_virtual: true
