@@ -191,6 +191,19 @@ Under **Settings → Secrets and variables → Actions → Variables**, set thes
 
 Push to `main` (or run the workflow manually) to build, test, and deploy.
 
+## When the CI deploy fails
+
+The deploy job publishes the package, deploys the Bicep (which sets the Flex
+runtime version) and then uploads the package. If it fails after the Bicep
+step, the app can be left on a runtime that its package doesn't target, for
+example the .NET 10 runtime with the previous .NET 8 package, and the timer
+stops running.
+
+- Re-run the failed **Deploy** job. It reapplies the same Bicep and uploads
+  the same package, so a re-run is safe.
+- If the new version doesn't start, revert the pull request that changed it.
+  The next `main` build deploys the previous runtime and package together.
+
 ## Manual deploy (Azure CLI)
 
 ```bash
