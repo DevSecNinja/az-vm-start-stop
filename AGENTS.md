@@ -40,6 +40,10 @@ dotnet build -c Release
 dotnet test  -c Release          # smallest useful check for code changes
 ```
 
+`global.json` opts `dotnet test` into Microsoft.Testing.Platform. The .NET 10+
+SDK (the CI runner's default) needs this for xunit.v3 4.x, which no longer runs
+through the VSTest target; the .NET 8 SDK ignores the setting.
+
 Linting/formatting is driven by [mise](https://mise.jdx.dev/) (`.mise.toml`) and
 mirrors the shared lint workflow (`.github/workflows/lint.yml`, reusable from
 `DevSecNinja/.github`). Run the same checks the hooks/CI run:
