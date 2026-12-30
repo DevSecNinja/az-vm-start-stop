@@ -10,6 +10,7 @@ on:
       - 'infra/**'
       - '.github/workflows/ci-cd.yml'
       - '.github/scripts/**'
+      - 'global.json'
   # No paths filter: "Build & Test" reports on every PR so it can be a required
   # check. It skips the build itself when the PR changes nothing it covers
   # (.github/scripts/build-test-changes.sh).
