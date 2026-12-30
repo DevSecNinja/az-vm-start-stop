@@ -8,7 +8,7 @@ dependencies:
   apm:
   - DevSecNinja/ai-toolkit/.apm/instructions/devsecninja-conventions.instructions.md#f781f0b0aae7336aaa570dac5ab92380f3c8d987 # v0.13.1
   - DevSecNinja/ai-toolkit/.apm/instructions/untrusted-repositories.instructions.md#f781f0b0aae7336aaa570dac5ab92380f3c8d987 # v0.13.1
-  - DevSecNinja/ai-toolkit/.apm/instructions/writing-style.instructions.md#v0.13.1
+  - DevSecNinja/ai-toolkit/.apm/instructions/writing-style.instructions.md#f781f0b0aae7336aaa570dac5ab92380f3c8d987 # v0.13.1
   - DevSecNinja/ai-toolkit/.apm/skills/renovate-triage-and-merge#v0.13.1
   mcp: []
 includes: auto
