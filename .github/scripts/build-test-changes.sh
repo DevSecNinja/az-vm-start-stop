@@ -5,7 +5,7 @@
 # at their merge commit (fetch-depth: 2), so HEAD^1..HEAD is the PR diff.
 set -euo pipefail
 
-pattern='^((src|infra|\.github/scripts)/|AzVmStartStop\.sln$|\.github/workflows/ci-cd\.yml$)'
+pattern='^((src|infra|\.github/scripts)/|AzVmStartStop\.sln$|global\.json$|\.github/workflows/ci-cd\.yml$)'
 
 relevant=true
 # Anything other than a pull request merge commit builds everything (fail closed).
