@@ -199,10 +199,13 @@ step, the app can be left on a runtime that its package doesn't target, for
 example the .NET 10 runtime with the previous .NET 8 package, and the timer
 stops running.
 
-- Re-run the failed **Deploy** job. It reapplies the same Bicep and uploads
-  the same package, so a re-run is safe.
-- If the new version doesn't start, revert the pull request that changed it.
-  The next `main` build deploys the previous runtime and package together.
+- Re-run the failed **Deploy** job if its run is still the latest on `main`.
+  A re-run deploys the run's original commit, so don't re-run one that a newer
+  deploy or rollback has superseded.
+- If the new version doesn't start, revert the pull request that changed it,
+  together with any later change that depends on it (for example, a
+  Microsoft.Extensions 11 update needs .NET 10). The next `main` build then
+  deploys the previous runtime and a package that matches it.
 
 ## Manual deploy (Azure CLI)
 
