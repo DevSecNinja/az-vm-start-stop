@@ -93,8 +93,11 @@ jobs:
       # runtime version, so a failed build never leaves the app on a runtime
       # that its deployed package doesn't target.
       - name: Publish function package
-        run: dotnet publish ${{ env.FUNCTIONS_PROJECT }} --configuration ${{ env.BUILD_CONFIGURATION }} --output ./publish
-          -p:SourceRevisionId=${{ github.sha }}
+        env:
+          REVISION: ${{ github.sha }}
+        run: >-
+          dotnet publish "${FUNCTIONS_PROJECT}" --configuration "${BUILD_CONFIGURATION}" --output ./publish
+          -p:SourceRevisionId="${REVISION}"
 
       # OIDC federated login — no client secret is stored. Done via the Azure
       # CLI directly (instead of azure/login) to avoid the deprecated node20
