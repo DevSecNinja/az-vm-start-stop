@@ -1,5 +1,5 @@
 lockfile_version: '4'
-generated_at: '2026-12-30T10:58:58.176076+00:00'
+generated_at: '2026-12-30T11:18:22.368117+00:00'
 apm_version: 1.0.2
 manifest_targets:
 - copilot
@@ -9,11 +9,10 @@ dependencies:
   name: ai-toolkit-devsecninja-conventions
   host: github.com
   resolved_commit: 446c325d4124d71db9746eb45e2af432f3cf3f3c
-  resolved_ref: v0.9.1
+  resolved_ref: 446c325d4124d71db9746eb45e2af432f3cf3f3c
   version: 1.0.0
   virtual_path: .apm/instructions/devsecninja-conventions.instructions.md
   is_virtual: true
-  package_type: apm_package
   deployed_files:
   - .github/instructions/devsecninja-conventions.instructions.md
   deployed_file_hashes:
