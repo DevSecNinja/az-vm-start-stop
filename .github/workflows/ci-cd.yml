@@ -32,6 +32,9 @@ jobs:
   build-test:
     name: Build & Test
     runs-on: ubuntu-latest
+    outputs:
+      # false for a push that changes only test-runner config (global.json).
+      deploy: ${{ steps.changes.outputs.deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +68,9 @@ jobs:
   deploy:
     name: Deploy
     needs: build-test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.build-test.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment: production
     permissions:
