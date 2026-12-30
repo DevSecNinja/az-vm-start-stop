@@ -10,12 +10,10 @@ on:
       - 'infra/**'
       - '.github/workflows/ci-cd.yml'
       - '.github/scripts/**'
+  # No paths filter: "Build & Test" reports on every PR so it can be a required
+  # check. It skips the build itself when the PR changes nothing it covers
+  # (.github/scripts/build-test-changes.sh).
   pull_request:
-    paths:
-      - 'src/**'
-      - 'infra/**'
-      - '.github/workflows/ci-cd.yml'
-      - '.github/scripts/**'
   workflow_dispatch:
 
 permissions:
@@ -36,21 +34,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The PR merge commit and its base, for the change check below.
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Check for build changes
+        id: changes
+        run: bash .github/scripts/build-test-changes.sh
+
       - name: Setup .NET
+        if: steps.changes.outputs.relevant == 'true'
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           # renovate: datasource=dotnet-version depName=dotnet-sdk
           dotnet-version: "8.0.427"
 
       - name: Restore
+        if: steps.changes.outputs.relevant == 'true'
         run: dotnet restore
 
       - name: Build
+        if: steps.changes.outputs.relevant == 'true'
         run: dotnet build --configuration ${{ env.BUILD_CONFIGURATION }} --no-restore
 
       - name: Test
+        if: steps.changes.outputs.relevant == 'true'
         run: dotnet test --configuration ${{ env.BUILD_CONFIGURATION }} --no-build --verbosity normal
 
   deploy:
