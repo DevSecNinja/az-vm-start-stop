@@ -191,6 +191,29 @@ Under **Settings → Secrets and variables → Actions → Variables**, set thes
 
 Push to `main` (or run the workflow manually) to build, test, and deploy.
 
+## When the CI deploy fails
+
+The deploy job publishes the package, deploys the Bicep (which sets the Flex
+runtime version) and then uploads the package. If it fails in the Bicep step
+or after it, the app can be left on a runtime that its package doesn't
+target, for example the .NET 10 runtime with the previous .NET 8 package, and
+the timer stops running. Azure can apply the runtime change even when another
+Bicep resource fails, so treat a failed Bicep step the same way.
+
+- Re-run the failed **Deploy** job if its run is still the latest on `main`.
+  A re-run deploys the run's original commit, so don't re-run one that a newer
+  deploy or rollback has superseded.
+- If the new version doesn't start, revert the pull request that changed it,
+  together with any later change that depends on it (for example, a
+  Microsoft.Extensions 11 update needs .NET 10). The next `main` build then
+  deploys the previous runtime and a package that matches it.
+
+A green deploy doesn't prove that the new worker runs. After a deploy that
+changes the runtime, wait for the next timer pass and check Application
+Insights for a `Schedule pass complete` trace logged after the upload, with a
+`BuildSha` that matches the deployed commit (see
+[Troubleshooting](troubleshooting.md#key-queries)).
+
 ## Manual deploy (Azure CLI)
 
 ```bash
@@ -213,3 +236,8 @@ repository's release workflow built it:
 ```bash
 gh attestation verify azvmstartstop-vX.Y.Z.zip --repo DevSecNinja/az-vm-start-stop
 ```
+
+Packages from v2.0.0 on target .NET 10. Set the Function App's runtime to
+`dotnet-isolated` 10.0 (`runtime.version` in `infra/main.bicep`) before you
+upload one. An older package needs the runtime it was built for, so roll back
+the runtime and the package together.

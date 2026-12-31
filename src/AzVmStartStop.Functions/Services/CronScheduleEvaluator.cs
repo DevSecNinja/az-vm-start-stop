@@ -97,7 +97,7 @@ public sealed class CronScheduleEvaluator : ICronScheduleEvaluator
 
     private static bool TryFind(string id, out TimeZoneInfo timeZone)
     {
-        // .NET 8 resolves both IANA and Windows ids across platforms via ICU.
+        // .NET resolves both IANA and Windows ids across platforms via ICU.
         try
         {
             timeZone = TimeZoneInfo.FindSystemTimeZoneById(id);

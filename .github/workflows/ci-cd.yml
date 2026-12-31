@@ -45,9 +45,13 @@ jobs:
       - name: Setup .NET
         if: steps.changes.outputs.relevant == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          # Install into an empty dir so dotnet only sees the pinned SDK, not
+          # a newer one preinstalled on the runner.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-sdk
         with:
           # renovate: datasource=dotnet-version depName=dotnet-sdk
-          dotnet-version: "8.0.428"
+          dotnet-version: "10.0.405"
 
       - name: Restore
         if: steps.changes.outputs.relevant == 'true'
@@ -77,9 +81,23 @@ jobs:
 
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          # Install into an empty dir so dotnet only sees the pinned SDK, not
+          # a newer one preinstalled on the runner.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-sdk
         with:
           # renovate: datasource=dotnet-version depName=dotnet-sdk
-          dotnet-version: "8.0.428"
+          dotnet-version: "10.0.405"
+
+      # Publish before deploying the infrastructure, which switches the Flex
+      # runtime version, so a failed build never leaves the app on a runtime
+      # that its deployed package doesn't target.
+      - name: Publish function package
+        env:
+          REVISION: ${{ github.sha }}
+        run: >-
+          dotnet publish "${FUNCTIONS_PROJECT}" --configuration "${BUILD_CONFIGURATION}" --output ./publish
+          -p:SourceRevisionId="${REVISION}"
 
       # OIDC federated login — no client secret is stored. Done via the Azure
       # CLI directly (instead of azure/login) to avoid the deprecated node20
@@ -102,10 +120,6 @@ jobs:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           AZURE_NAME_PREFIX: ${{ vars.AZURE_NAME_PREFIX }}
         run: bash .github/scripts/deploy-infra.sh
-
-      - name: Publish function package
-        run: dotnet publish ${{ env.FUNCTIONS_PROJECT }} --configuration ${{ env.BUILD_CONFIGURATION }} --output ./publish
-          -p:SourceRevisionId=${{ github.sha }}
 
       - name: Deploy function app
         uses: azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
