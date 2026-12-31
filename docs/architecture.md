@@ -80,7 +80,7 @@ function stays the only principal that can deallocate, and also clears
 
 ## Infrastructure (Bicep, `infra/main.bicep`)
 
-- **Function App**: Linux **Flex Consumption**, `dotnet-isolated` 8.0.
+- **Function App**: Linux **Flex Consumption**, `dotnet-isolated` 10.0.
 - **Identity**: a **user-assigned managed identity**; the app has no secrets.
 - **Storage**: identity-based (`Storage Blob Data Owner` within the RG) for
   `AzureWebJobsStorage` and the deployment container.
