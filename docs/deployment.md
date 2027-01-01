@@ -228,16 +228,18 @@ func azure functionapp publish <functionAppName>
 
 ### Deploying a release package
 
-From the next release on, each GitHub Release has an `azvmstartstop-vX.Y.Z.zip`
-function package with a signed build-provenance attestation (v1.1.0 and
-earlier have none). Before deploying or rolling back with it, check that this
-repository's release workflow built it:
+From v2.0.1 on, each GitHub Release has an `azvmstartstop-vX.Y.Z.zip`
+function package with a signed build-provenance attestation. v2.0.0 has no
+package: it was published as an immutable release before the package could be
+attached. Packages of v1.1.0 and earlier have no attestation. Before deploying
+or rolling back with a package, check that this repository's release workflow
+built it:
 
 ```bash
 gh attestation verify azvmstartstop-vX.Y.Z.zip --repo DevSecNinja/az-vm-start-stop
 ```
 
-Packages from v2.0.0 on target .NET 10. Set the Function App's runtime to
+Packages from v2.0.1 on target .NET 10. Set the Function App's runtime to
 `dotnet-isolated` 10.0 (`runtime.version` in `infra/main.bicep`) before you
 upload one. An older package needs the runtime it was built for, so roll back
 the runtime and the package together.
