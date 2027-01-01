@@ -1,32 +1,79 @@
 ---
 name: Release Artifact
 
-# When release-please publishes a GitHub Release, build the function deployment
-# package (dotnet publish zip) for that tag and attach it as a release asset,
-# giving versioned, downloadable artifacts for manual deploy/rollback.
+# Builds the function deployment package (dotnet publish zip) for a release
+# tag, attests it, attaches it to the release and then publishes the release.
+#
+# Immutable releases are enabled, so a published release can't take new
+# assets. Release Please therefore creates a *draft* release and pushes the
+# vX.Y.Z tag right away (`draft` and `force-tag-creation` in
+# release-please-config.json). The tag push starts this workflow, which uploads
+# the package while the release is still a draft and publishes it last. This is
+# Pattern B of DevSecNinja/.github docs/release-please-onboarding.md.
+#
+# To retry a tag whose draft is still unpublished, re-run the failed run or
+# dispatch this workflow on the tag:
+#   gh workflow run release-artifact.yml --ref vX.Y.Z
 
 on:
-  release:
-    types:
-      - published
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 permissions: {}
+
+# Publish one release at a time, so two tags can't both read the same Latest
+# release and race to be marked Latest. Without `queue: max` (actionlint
+# 1.7.12 rejects it) a third tag arriving while one run is in progress and
+# another is pending cancels the pending run; its draft then stays unpublished
+# until that run is re-run.
+concurrency:
+  group: release-artifact
+  cancel-in-progress: false
 
 env:
   FUNCTIONS_PROJECT: src/AzVmStartStop.Functions
 
 jobs:
   attach-package:
-    name: Attach function package
+    name: Attach function package and publish release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write # Upload the package to the release.
+      contents: write # Upload the package to the draft and publish it.
       id-token: write # Mint the OIDC token for the Sigstore signing certificate.
       attestations: write # Store the build-provenance attestation for this repo.
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      # Release Please pushes the tag just before it creates the draft, so wait
+      # for the draft, and refuse to touch a release that is already published.
+      - name: Wait for the draft release
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+              echo "::error::Run this workflow on a vX.Y.Z tag: gh workflow run release-artifact.yml --ref vX.Y.Z"
+              exit 1
+          fi
+          for attempt in $(seq 1 30); do
+              if draft=$(gh release view "${TAG}" --json isDraft --jq .isDraft 2>/dev/null); then
+                  if [[ "${draft}" == true ]]; then
+                      exit 0
+                  fi
+                  echo "::error::Release ${TAG} is already published; an immutable release can't take new assets."
+                  exit 1
+              fi
+              echo "No release for ${TAG} yet (attempt ${attempt}/30), waiting 10 seconds."
+              sleep 10
+          done
+          echo "::error::No draft release for ${TAG} after 5 minutes. Create it with 'gh release create ${TAG} --draft --verify-tag --title ${TAG}' and the CHANGELOG.md section as --notes-file, then re-run this workflow."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
 
       - name: Setup .NET
@@ -41,7 +88,6 @@ jobs:
 
       - name: Publish and package
         env:
-          TAG: ${{ github.event.release.tag_name }}
           REVISION: ${{ github.sha }}
         run: |
           dotnet publish "${FUNCTIONS_PROJECT}" -c Release -o ./publish -p:SourceRevisionId="${REVISION}"
@@ -52,10 +98,26 @@ jobs:
       - name: Attest package build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: azvmstartstop-${{ github.event.release.tag_name }}.zip
+          subject-path: azvmstartstop-${{ github.ref_name }}.zip
 
-      - name: Upload package to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "${TAG}" "azvmstartstop-${TAG}.zip" --clobber
+      # Publishing is the moment the release becomes immutable, so it runs
+      # last. Only mark it Latest when no newer release is already published.
+      # Only a 404 means there is no published release yet; any other lookup
+      # failure stops here and leaves the uploaded package in the draft.
+      - name: Upload package and publish release
+        run: |-
+          set -euo pipefail
+          gh release upload "${TAG}" "azvmstartstop-${TAG}.zip" --clobber
+          if ! latest=$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name 2>"${RUNNER_TEMP}/latest.err"); then
+              if ! grep -q '(HTTP 404)' "${RUNNER_TEMP}/latest.err"; then
+                  cat "${RUNNER_TEMP}/latest.err" >&2
+                  echo "::error::Couldn't look up the Latest release; re-run this workflow to publish ${TAG}."
+                  exit 1
+              fi
+              latest=""
+          fi
+          latest_flag=--latest
+          if [[ -n "${latest}" && "$(printf '%s\n' "${latest#v}" "${TAG#v}" | sort -V | tail -n 1)" != "${TAG#v}" ]]; then
+              latest_flag=--latest=false
+          fi
+          gh release edit "${TAG}" --draft=false "${latest_flag}"
