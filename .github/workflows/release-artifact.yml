@@ -23,8 +23,13 @@ on:
 
 permissions: {}
 
+# Publish one release at a time, so two tags can't both read the same Latest
+# release and race to be marked Latest. Without `queue: max` (actionlint
+# 1.7.12 rejects it) a third tag arriving while one run is in progress and
+# another is pending cancels the pending run; its draft then stays unpublished
+# until that run is re-run.
 concurrency:
-  group: release-artifact-${{ github.ref_name }}
+  group: release-artifact
   cancel-in-progress: false
 
 env:
