@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/DevSecNinja/az-vm-start-stop/compare/v2.0.0...v2.0.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **release:** attach the function package before publishing the release ([#200](https://github.com/DevSecNinja/az-vm-start-stop/issues/200)) ([32a91bb](https://github.com/DevSecNinja/az-vm-start-stop/commit/32a91bb354e48361546c0cc95eb6997fce0cf2ca))
+
 ## [2.0.0](https://github.com/DevSecNinja/az-vm-start-stop/compare/v1.1.0...v2.0.0) (2026-12-31)
 
 
