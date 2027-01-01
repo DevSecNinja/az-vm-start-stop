@@ -83,6 +83,10 @@ is preserved — still no stored secrets.
 
 **Decision.** The devcontainer adds features for the **.NET 10 SDK**, **Azure
 CLI** and **Azure Functions Core Tools**, plus C#/Functions/Bicep extensions.
+The .NET SDK is pinned to the exact version the CI and release workflows
+install, not a channel such as `10.0`, so a rebuild uses the same SDK as CI.
+Renovate updates both as the `dotnet-sdk` dependency, through the shared
+devcontainer manager in DevSecNinja/.github.
 
 **Why.** The base dotfiles image ships general tooling but not this service's
 toolchain, so `dotnet`, `func` and `az` were unavailable for local development.
